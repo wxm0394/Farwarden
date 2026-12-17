@@ -63,7 +63,11 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 	return cmd
 }
 
-// runRunbook evaluates and executes each step of a runbook against a device.
+// runRunbook authorizes the runbook as a whole against guardd (using the
+// canonical "runbook:<name>" action), then executes each step via the dry-run
+// executor. Authorization is per-runbook, not per-step: the policy engine
+// grades the runbook, not its individual steps. Fail-closed: if guardd is
+// unreachable, the runbook is denied.
 func runRunbook(cfg *Config, deviceID, rbName string) error {
 	ctx := context.Background()
 
@@ -96,20 +100,26 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	tier := tierToProto(device.Tier)
 	actor := &guardv1.Actor{Id: "cli-operator", Name: "CLI Operator"}
 
-	fmt.Printf("runbook %q on %s (tier=%s)\n", rb.Name, device.ID, device.Tier)
+	// Authorize the runbook as a whole. The action name is the canonical
+	// "runbook:<name>" form that the policy engine grades.
+	runbookAction := "runbook:" + rb.Name
+	dec, err := guard.Decide(ctx, &guardv1.DecideRequest{
+		Actor:      actor,
+		Action:     &guardv1.Action{Name: runbookAction, ParamSummary: summarizeParams(nil)},
+		DeviceTier: tier,
+	})
+	if err != nil {
+		return fmt.Errorf("runbook %q: guardd unreachable; runbook denied (fail-closed): %w", rb.Name, err)
+	}
+	if dec.GetDecision().GetVerdict() != guardv1.Decision_VERDICT_ALLOW {
+		fmt.Printf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, dec.GetDecision().GetVerdict(), dec.GetDecision().GetReason())
+		return nil
+	}
+
+	fmt.Printf("runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
 	for i, step := range rb.Steps {
-		dec, err := guard.Decide(ctx, &guardv1.DecideRequest{
-			Actor:      actor,
-			Action:     &guardv1.Action{Name: step.Action, ParamSummary: summarizeParams(step.Params)},
-			DeviceTier: tier,
-		})
-		if err != nil {
-			return fmt.Errorf("step %d (%s): guardd unreachable; action denied (fail-closed): %w", i, step.Action, err)
-		}
-		if dec.GetDecision().GetVerdict() != guardv1.Decision_VERDICT_ALLOW {
-			fmt.Printf("step %d (%s): DENIED (%s)\n", i, step.Action, dec.GetDecision().GetReason())
-			continue
-		}
+		// Execute via the dry-run executor. Steps are not individually
+		// re-authorized: the runbook-level decision covers them.
 		ex := reg.Lookup(step.Action)
 		if ex == nil {
 			fmt.Printf("step %d (%s): no executor registered\n", i, step.Action)
