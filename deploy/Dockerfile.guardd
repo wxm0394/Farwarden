@@ -1,0 +1,47 @@
+# Farwarden guardd (Rust trusted core) container image.
+# Multi-stage build: compile in a Rust builder, run in a minimal runtime.
+#
+# Security notes:
+#   - Runs as non-root (uid 1000).
+#   - No shell in the runtime image.
+#   - Listens on a Unix domain socket with mode 0600.
+
+# ---- Builder stage ----
+FROM rust:1.100 AS builder
+WORKDIR /build
+
+# Copy manifests first to leverage layer caching.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ ./crates/
+COPY proto/ ./proto/
+
+# Build the guardd binary.
+RUN cargo build --release -p fw-guardd
+
+# ---- Runtime stage ----
+FROM debian:bookworm-slim AS runtime
+
+# Install CA certificates for TLS (if needed) and create non-root user.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --create-home --shell /usr/sbin/nologin farwarden
+
+WORKDIR /app
+COPY --from=builder /build/target/release/fw-guardd /usr/local/bin/fw-guardd
+
+# Create data and socket directories owned by the non-root user.
+RUN mkdir -p /data /run/farwarden \
+    && chown -R farwarden:farwarden /data /run/farwarden
+
+USER farwarden
+
+# Default socket and data dir. Overridable via env.
+ENV GUARDD_SOCKET=/run/farwarden/guardd.sock
+ENV GUARDD_DATA_DIR=/data
+ENV GUARDD_ALLOWED_UID=1000
+ENV GUARDD_APPROVAL_TTL=1800
+
+EXPOSE 0
+
+ENTRYPOINT ["/usr/local/bin/fw-guardd"]

@@ -1,0 +1,42 @@
+# Farwarden guardd (Rust trusted core) systemd unit.
+# Runs as a dedicated non-root user, listens on a Unix domain socket.
+[Unit]
+Description=Farwarden guardd (trusted core)
+Documentation=https://github.com/wxm0394/Farwarden
+After=network.target
+
+[Service]
+Type=simple
+User=farwarden
+Group=farwarden
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+# Runtime directory for the socket (mode 0700, owned by farwarden).
+RuntimeDirectory=farwarden
+RuntimeDirectoryMode=0700
+# Data directory for the audit DB and killswitch state.
+StateDirectory=farwarden
+StateDirectoryMode=0700
+
+ExecStart=/usr/local/bin/fw-guardd \
+    --socket /run/farwarden/guardd.sock \
+    --data-dir /var/lib/farwarden \
+    --allowed-uid 1000 \
+    --approval-ttl 1800 \
+    --log-level info
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

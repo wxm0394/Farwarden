@@ -1,0 +1,57 @@
+# Farwarden docker-compose for local development and testing.
+# This is a scaffold; production deployments should use proper orchestration.
+version: "3.9"
+
+services:
+  # The Rust trusted core (guardd). Runs as a non-root user, listens on a
+  # Unix domain socket with mode 0600. Verifies peer UID via SO_PEERCRED.
+  guardd:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.guardd
+    image: farwarden/guardd:dev
+    user: "1000:1000"
+    volumes:
+      - guardd-data:/data
+      - guardd-socket:/run/farwarden
+    environment:
+      - RUST_LOG=info
+      - GUARDD_SOCKET=/run/farwarden/guardd.sock
+      - GUARDD_DATA_DIR=/data
+      - GUARDD_ALLOWED_UID=1000
+      - GUARDD_APPROVAL_TTL=1800
+    tmpfs:
+      - /run/farwarden:uid=1000,gid=1000,mode=0700
+    healthcheck:
+      test: ["CMD", "sh", "-c", "test -S /run/farwarden/guardd.sock"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # The Go control plane (gateway). Runs the MCP server over stdio.
+  # Connects to guardd via the Unix domain socket.
+  gateway:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gateway
+    image: farwarden/gateway:dev
+    user: "1000:1000"
+    volumes:
+      - guardd-socket:/run/farwarden
+      - ./config:/config:ro
+    environment:
+      - GUARDD_SOCKET=/run/farwarden/guardd.sock
+      - INVENTORY_PATH=/config/inventory.yaml
+      - RUNBOOKS_DIR=/config/runbooks
+      - SNAPSHOTS_DIR=/data/snapshots
+      - LOG_LEVEL=info
+    depends_on:
+      guardd:
+        condition: service_healthy
+    # The gateway runs as an MCP server over stdio. In docker-compose, we
+    # don't attach stdin/stdout. For local testing, run the gateway binary
+    # directly with `farwarden gateway`.
+
+volumes:
+  guardd-data:
+  guardd-socket:

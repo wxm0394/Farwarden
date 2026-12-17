@@ -1,0 +1,61 @@
+{
+  "name": "farwarden",
+  "version": "0.1.0",
+  "description": "Farwarden remote device management agent system",
+  "author": "wxm0394",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/wxm0394/Farwarden",
+  "mcp": {
+    "server": {
+      "command": "farwarden",
+      "args": [
+        "--socket", "/run/farwarden/guardd.sock",
+        "--inventory", "/etc/farwarden/inventory.yaml",
+        "--runbooks", "/etc/farwarden/runbooks",
+        "--snapshots", "/var/lib/farwarden/snapshots",
+        "--log-level", "info",
+        "gateway"
+      ],
+      "env": {}
+    },
+    "capabilities": {
+      "tools": true,
+      "resources": false,
+      "prompts": false
+    }
+  },
+  "tools": [
+    {
+      "name": "inventory_list",
+      "description": "List all devices in the Farwarden inventory."
+    },
+    {
+      "name": "inventory_get",
+      "description": "Get a single device from the Farwarden inventory by ID."
+    },
+    {
+      "name": "runbook_list",
+      "description": "List all available runbooks and their risk levels."
+    },
+    {
+      "name": "runbook_get",
+      "description": "Get a single runbook and its steps by name."
+    },
+    {
+      "name": "runbook_run",
+      "description": "Run a runbook against a device. Every step is evaluated by guardd and executed in dry-run mode."
+    },
+    {
+      "name": "audit_verify",
+      "description": "Verify the integrity of the guardd audit hash chain."
+    },
+    {
+      "name": "killswitch_get",
+      "description": "Read the current guardd killswitch state."
+    }
+  ],
+  "skills": [
+    "read_only_inspection",
+    "alert_triage"
+  ]
+}

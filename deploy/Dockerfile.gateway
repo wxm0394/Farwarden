@@ -1,0 +1,35 @@
+# Farwarden gateway (Go control plane) container image.
+# Multi-stage build: compile in a Go builder, run in a minimal runtime.
+#
+# Security notes:
+#   - Runs as non-root (uid 1000).
+#   - No shell in the runtime image.
+#   - Connects to guardd via a Unix domain socket.
+
+# ---- Builder stage ----
+FROM golang:1.26 AS builder
+WORKDIR /build
+
+# Copy go.mod/go.sum first to leverage layer caching.
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy the source and build.
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY gen/ ./gen/
+COPY proto/ ./proto/
+
+RUN CGO_ENABLED=0 go build -o /out/farwarden ./cmd/farwarden
+
+# ---- Runtime stage ----
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+
+WORKDIR /app
+COPY --from=builder /out/farwarden /usr/local/bin/farwarden
+
+# The gateway runs as an MCP server over stdio. In a container, it would
+# typically be launched by an MCP client that provides stdin/stdout.
+# For local testing, run the binary directly.
+
+ENTRYPOINT ["/usr/local/bin/farwarden"]

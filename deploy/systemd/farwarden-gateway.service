@@ -1,0 +1,45 @@
+# Farwarden gateway (Go control plane) systemd unit.
+# Runs the MCP server over stdio. An MCP client (LLM agent) connects to this
+# process via stdio.
+[Unit]
+Description=Farwarden gateway (control plane)
+Documentation=https://github.com/wxm0394/Farwarden
+After=farwarden-guardd.service
+Requires=farwarden-guardd.service
+
+[Service]
+Type=simple
+User=farwarden
+Group=farwarden
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+# Runtime directory for the socket (shared with guardd).
+RuntimeDirectory=farwarden
+RuntimeDirectoryMode=0700
+# Data directory for snapshots.
+StateDirectory=farwarden
+StateDirectoryMode=0700
+
+ExecStart=/usr/local/bin/farwarden \
+    --socket /run/farwarden/guardd.sock \
+    --inventory /etc/farwarden/inventory.yaml \
+    --runbooks /etc/farwarden/runbooks \
+    --snapshots /var/lib/farwarden/snapshots \
+    --log-level info \
+    gateway
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
