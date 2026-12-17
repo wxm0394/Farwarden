@@ -1,0 +1,32 @@
+[
+  {
+    "name": "runbook:disk_usage",
+    "risk": "read_only",
+    "description": "Report disk usage for a given path"
+  },
+  {
+    "name": "runbook:service_status",
+    "risk": "read_only",
+    "description": "Report the status of a systemd service"
+  },
+  {
+    "name": "runbook:tail_logs",
+    "risk": "read_only",
+    "description": "Tail the last N lines of a log file"
+  },
+  {
+    "name": "runbook:restart_service",
+    "risk": "medium",
+    "description": "Restart a systemd service"
+  },
+  {
+    "name": "runbook:deploy_release",
+    "risk": "high",
+    "description": "Deploy a new release to the device"
+  },
+  {
+    "name": "runbook:rollback",
+    "risk": "high",
+    "description": "Roll back to a previous release"
+  }
+]

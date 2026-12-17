@@ -34,6 +34,58 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// The single source of truth for action risk levels, embedded at compile time.
+///
+/// This file lives at `policy/actions.json` in the repository root and is the
+/// authoritative mapping of action name -> risk level. The Go control plane
+/// reads the same file (see `internal/policycontract`) so the two halves of the
+/// system can never drift apart. A build-time contract test fails if a runbook
+/// is added or its risk changes without updating this file (or vice versa).
+const ACTIONS_JSON: &str = include_str!("../../../policy/actions.json");
+
+/// Internal representation of one entry in actions.json.
+#[derive(Deserialize)]
+struct ActionEntry {
+    name: String,
+    risk: String,
+    description: String,
+}
+
+/// Build a static lookup map from action name to RiskLevel at compile time.
+fn build_risk_map() -> std::collections::HashMap<&'static str, RiskLevel> {
+    let entries: Vec<ActionEntry> =
+        serde_json::from_str(ACTIONS_JSON).expect("policy/actions.json is valid JSON");
+    let mut map = std::collections::HashMap::with_capacity(entries.len());
+    for e in entries {
+        if e.description.trim().is_empty() {
+            panic!("action '{}' in actions.json has an empty description", e.name);
+        }
+        let risk = match e.risk.as_str() {
+            "read_only" => RiskLevel::ReadOnly,
+            "low" => RiskLevel::Low,
+            "medium" => RiskLevel::Medium,
+            "high" => RiskLevel::High,
+            "forbidden" => RiskLevel::Forbidden,
+            _ => panic!(
+                "unknown risk level '{}' in actions.json for action '{}'",
+                e.risk, e.name
+            ),
+        };
+        // Box::leak gives &'static mut str; coerce to &'static str.
+        let key: &'static str = Box::leak(e.name.into_boxed_str());
+        map.insert(key, risk);
+    }
+    map
+}
+
+/// Static risk level lookup table, built once on first use.
+static RISK_MAP: std::sync::OnceLock<std::collections::HashMap<&'static str, RiskLevel>> =
+    std::sync::OnceLock::new();
+
+fn risk_map() -> &'static std::collections::HashMap<&'static str, RiskLevel> {
+    RISK_MAP.get_or_init(build_risk_map)
+}
+
 /// Risk level of an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum RiskLevel {
@@ -234,24 +286,11 @@ impl PolicyEngine {
 
     /// Determine the risk level for a known action name.
     ///
-    /// Unknown actions are treated as `Forbidden` (default-deny): they are
-    /// denied by [`PolicyEngine::decide`] because `requires_approval` returns
-    /// true for `Forbidden` on all tiers, and the `FORBIDDEN` list check above
-    /// would not catch them. To make the default-deny explicit, unknown actions
-    /// are mapped to `Forbidden` here.
+    /// The authoritative mapping comes from `policy/actions.json`, embedded at
+    /// compile time. Unknown actions return `None` (default-deny): they are
+    /// denied by [`PolicyEngine::decide`].
     fn risk_for(&self, name: &str) -> Option<RiskLevel> {
-        match name {
-            // Read-only actions.
-            "runbook:disk_usage" | "runbook:service_status" | "runbook:tail_logs" => {
-                Some(RiskLevel::ReadOnly)
-            }
-            // Low risk.
-            "runbook:restart_service" => Some(RiskLevel::Low),
-            // Medium risk.
-            "runbook:deploy_release" | "runbook:rollback" => Some(RiskLevel::Medium),
-            // Anything not explicitly recognized is unknown -> None (default-deny).
-            _ => None,
-        }
+        risk_map().get(name).copied()
     }
 }
 
@@ -335,7 +374,7 @@ mod tests {
         let d = engine
             .decide(
                 &actor(),
-                &action("runbook:deploy_release"),
+                &action("runbook:restart_service"),
                 DeviceTier::Tier0,
             )
             .unwrap();
@@ -344,7 +383,7 @@ mod tests {
         // Tier 1/2: MEDIUM is allowed.
         for tier in [DeviceTier::Tier1, DeviceTier::Tier2] {
             let d = engine
-                .decide(&actor(), &action("runbook:deploy_release"), tier)
+                .decide(&actor(), &action("runbook:restart_service"), tier)
                 .unwrap();
             assert!(
                 d.is_allow(),
@@ -352,6 +391,24 @@ mod tests {
                 tier,
                 d
             );
+        }
+    }
+
+    #[test]
+    fn high_requires_approval_on_all_tiers() {
+        let engine = PolicyEngine::new();
+        // HIGH actions (deploy_release, rollback) require approval on every tier.
+        for name in ["runbook:deploy_release", "runbook:rollback"] {
+            for tier in [DeviceTier::Tier0, DeviceTier::Tier1, DeviceTier::Tier2] {
+                let d = engine.decide(&actor(), &action(name), tier).unwrap();
+                assert!(
+                    matches!(d, Decision::NeedsApproval { .. }),
+                    "HIGH action '{}' on tier {:?} must require approval, got {:?}",
+                    name,
+                    tier,
+                    d
+                );
+            }
         }
     }
 

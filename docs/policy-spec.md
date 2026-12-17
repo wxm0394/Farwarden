@@ -9,21 +9,28 @@ whether an action is allowed, requires approval, or is denied.
 Every action has a risk level. The risk is **re-derived by guardd** from its
 own policy; the `declared_risk` in a request is advisory only.
 
+The authoritative mapping of action name → risk level lives in
+[`policy/actions.json`](../policy/actions.json), which is embedded into the
+Rust trusted core at compile time. The Go control plane reads the same file
+(see `internal/policycontract`), so the two halves of the system can never
+drift apart. A build-time contract test fails if a runbook is added or its
+risk changes without updating this file (or vice versa).
+
 | Risk Level | Meaning | Examples |
 |------------|---------|----------|
-| `read_only` | No state change; safe to run | `exec:disk_usage`, `exec:service_status`, `exec:tail_logs` |
-| `low` | Minor, reversible change | `exec:restart_service` (on low-tier) |
-| `medium` | Significant, reversible change | `exec:restart_service` (on production) |
-| `high` | Major, potentially irreversible change | `exec:deploy_release`, `exec:rollback` |
+| `read_only` | No state change; safe to run | `runbook:disk_usage`, `runbook:service_status`, `runbook:tail_logs` |
+| `low` | Minor, reversible change | *(reserved; no current runbook)* |
+| `medium` | Significant, reversible change | `runbook:restart_service` |
+| `high` | Major, potentially irreversible change | `runbook:deploy_release`, `runbook:rollback` |
 | `forbidden` | Never allowed, regardless of tier | `data:delete`, `iam:grant`, `audit:disable`, `policy:modify` |
 
 ## Device Tiers
 
 | Tier | Meaning | Approval Threshold |
 |------|---------|--------------------|
-| `tier0` | Production | `medium` and above require approval |
-| `tier1` | Development / Cloud PCs | `high` and above require approval |
-| `tier2` | Ephemeral, rebuildable | Nothing requires approval |
+| `tier0` | Production | `medium` and `high` require approval |
+| `tier1` | Development / Cloud PCs | `high` requires approval |
+| `tier2` | Ephemeral, rebuildable | Nothing requires approval (rebuildable) |
 
 ## Decision Logic
 
