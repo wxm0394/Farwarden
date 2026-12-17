@@ -33,7 +33,7 @@ proptest = "1"
 protoc-bin-vendored = "3"
 tonic-prost-build = "0.14"
 async-stream = "0.3"
-nix = { version = "0.30", features = ["socket", "uio", "user"] }
+nix = { version = "0.32", features = ["socket", "uio", "user"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
