@@ -27,7 +27,9 @@ type Config struct {
 }
 
 // NewRootCmd builds the root command with all subcommands.
-func NewRootCmd(cfg Config) *cobra.Command {
+// The Config is passed by pointer so that persistent flags bind to the
+// same struct instance shared by all subcommands.
+func NewRootCmd(cfg *Config) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "farwarden",
 		Short: "Farwarden remote device management agent system",

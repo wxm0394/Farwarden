@@ -9,7 +9,7 @@ import (
 )
 
 // newAuditCmd builds the audit subcommand.
-func newAuditCmd(cfg Config) *cobra.Command {
+func newAuditCmd(cfg *Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit",
 		Short: "Inspect the guardd audit chain",

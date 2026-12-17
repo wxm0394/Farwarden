@@ -3,13 +3,14 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/wxm0394/Farwarden/internal/cli"
 )
 
 func main() {
-	cfg := cli.Config{
+	cfg := &cli.Config{
 		SocketPath:    "/run/farwarden/guardd.sock",
 		InventoryPath: "config/inventory.yaml",
 		RunbooksDir:   "config/runbooks",
@@ -18,6 +19,10 @@ func main() {
 	}
 	root := cli.NewRootCmd(cfg)
 	if err := root.Execute(); err != nil {
+		// The root command sets SilenceErrors, so cobra does not print the
+		// error itself. Print it to stderr and exit non-zero so failures are
+		// visible to operators and scripts.
+		fmt.Fprintln(os.Stderr, "farwarden:", err)
 		os.Exit(1)
 	}
 }

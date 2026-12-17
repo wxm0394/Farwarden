@@ -41,16 +41,27 @@ func writeInventory(t *testing.T, dir string) string {
 }
 
 // runCmd executes a root command with the given args and returns stdout.
+// The subcommands print via fmt.Printf to os.Stdout, so we capture that.
 func runCmd(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	cfg := Config{}
+	cfg := &Config{}
 	root := NewRootCmd(cfg)
-	var out bytes.Buffer
-	root.SetOut(&out)
-	root.SetErr(&out)
 	root.SetArgs(args)
-	err := root.Execute()
-	return out.String(), err
+
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	os.Stdout = w
+	execErr := root.Execute()
+	_ = w.Close()
+	os.Stdout = old
+	var buf bytes.Buffer
+	if _, err := buf.ReadFrom(r); err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	return buf.String(), execErr
 }
 
 // TestGlobalFlagsReachSubcommands verifies that the persistent global flags

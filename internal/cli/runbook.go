@@ -13,7 +13,7 @@ import (
 )
 
 // newRunbookCmd builds the runbook subcommand.
-func newRunbookCmd(cfg Config) *cobra.Command {
+func newRunbookCmd(cfg *Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "runbook",
 		Short: "Inspect and run runbooks",
@@ -64,7 +64,7 @@ func newRunbookCmd(cfg Config) *cobra.Command {
 }
 
 // runRunbook evaluates and executes each step of a runbook against a device.
-func runRunbook(cfg Config, deviceID, rbName string) error {
+func runRunbook(cfg *Config, deviceID, rbName string) error {
 	ctx := context.Background()
 
 	inv, err := loadInventory(cfg.InventoryPath)
