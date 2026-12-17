@@ -1,0 +1,54 @@
+# Farwarden CODEOWNERS
+#
+# Each line is a file pattern followed by one or more owners.
+# Owners are automatically requested for review when a PR touches matching files.
+#
+# For more information, see:
+# https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default owner for all files
+* @wxm0394
+
+# Rust trusted core (guardd, policy, audit, creds)
+crates/ @wxm0394
+crates/fw-guardd/ @wxm0394
+crates/fw-policy/ @wxm0394
+crates/fw-audit/ @wxm0394
+crates/fw-creds/ @wxm0394
+
+# Go control plane (gateway, CLI, executors, inventory, runbooks)
+cmd/ @wxm0394
+internal/ @wxm0394
+internal/gateway/ @wxm0394
+internal/guardclient/ @wxm0394
+internal/executors/ @wxm0394
+internal/inventory/ @wxm0394
+internal/runbooks/ @wxm0394
+internal/approval/ @wxm0394
+internal/snapshots/ @wxm0394
+internal/cli/ @wxm0394
+
+# Protocol contract (buf-managed)
+proto/ @wxm0394
+gen/ @wxm0394
+buf.yaml @wxm0394
+buf.gen.yaml @wxm0394
+
+# Security-sensitive files
+SECURITY.md @wxm0394
+docs/threat-model.md @wxm0394
+docs/policy-spec.md @wxm0394
+docs/runbook-spec.md @wxm0394
+docs/adr/ @wxm0394
+
+# Deployment and CI
+deploy/ @wxm0394
+.github/ @wxm0394
+Makefile @wxm0394
+docker-compose.yml @wxm0394
+
+# Documentation
+README.md @wxm0394
+README.zh-CN.md @wxm0394
+CONTRIBUTING.md @wxm0394
+CHANGELOG.md @wxm0394
