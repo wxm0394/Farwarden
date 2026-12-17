@@ -57,8 +57,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Open audit store.
     let audit_path = args.data_dir.join("audit.db");
-    let audit = AuditStore::open(audit_path.to_str().unwrap())?;
+    let mut audit = AuditStore::open(audit_path.to_str().unwrap())?;
     info!("audit store opened at {}", audit_path.display());
+
+    // Append a startup marker so the audit chain is never empty. This makes
+    // `verify_chain` report a valid chain (count >= 1) immediately after boot,
+    // and anchors the chain to a known event.
+    audit
+        .append("guardd_start", "guardd started", None)
+        .map_err(|e| format!("failed to append guardd_start audit record: {e}"))?;
+    info!("appended guardd_start audit record");
 
     // Open killswitch store.
     let ks_path = args.data_dir.join("killswitch.json");
@@ -81,6 +89,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     perms.set_mode(0o600);
     std::fs::set_permissions(&args.socket, perms)?;
     info!("listening on {} (mode 0600)", args.socket.display());
+
+    // tokio's UnixListener::from_std requires the socket to be non-blocking.
+    // Without this, from_std panics on tokio 1.54.x.
+    listener.set_nonblocking(true)?;
 
     // Convert the std listener to a tokio listener.
     let listener = tokio::net::UnixListener::from_std(listener)?;

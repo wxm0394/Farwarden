@@ -28,7 +28,7 @@ RUN apt-get update \
     && useradd --uid 1000 --create-home --shell /usr/sbin/nologin farwarden
 
 WORKDIR /app
-COPY --from=builder /build/target/release/fw-guardd /usr/local/bin/fw-guardd
+COPY --from=builder /build/target/release/farwarden-guardd /usr/local/bin/farwarden-guardd
 
 # Create data and socket directories owned by the non-root user.
 RUN mkdir -p /data /run/farwarden \
@@ -44,4 +44,4 @@ ENV GUARDD_APPROVAL_TTL=1800
 
 EXPOSE 0
 
-ENTRYPOINT ["/usr/local/bin/fw-guardd"]
+ENTRYPOINT ["/usr/local/bin/farwarden-guardd"]

@@ -6,6 +6,13 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+# The published binary name is `farwarden-guardd` (matching README, Makefile,
+# systemd, and TRADEMARK). The crate/package name stays `fw-guardd` so internal
+# references and Cargo.lock remain stable.
+[[bin]]
+name = "farwarden-guardd"
+path = "src/main.rs"
+
 [dependencies]
 tokio.workspace = true
 tonic.workspace = true

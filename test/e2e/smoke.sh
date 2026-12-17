@@ -24,7 +24,7 @@ mkdir -p "$DATADIR"
 
 echo "==> Building guardd (Rust)"
 cargo build --release -p fw-guardd 2>&1 | tail -2
-GUARDD="$ROOT/target/release/fw-guardd"
+GUARDD="$ROOT/target/release/farwarden-guardd"
 
 echo "==> Building farwarden CLI (Go)"
 go build -o "$TMPDIR/farwarden" ./cmd/farwarden
