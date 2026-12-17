@@ -1,0 +1,12 @@
+version: v2
+plugins:
+  # Go protobuf messages.
+  - local: protoc-gen-go
+    out: gen/go
+    opt:
+      - paths=source_relative
+  # Go gRPC service stubs.
+  - local: protoc-gen-go-grpc
+    out: gen/go
+    opt:
+      - paths=source_relative

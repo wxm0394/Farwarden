@@ -1,0 +1,216 @@
+// Farwarden guardd gRPC contract.
+//
+// This is the ONLY IPC contract between the Go control plane (gateway) and the
+// Rust trusted core (farwarden-guardd). It is served over a local Unix domain
+// socket with mode 0600. guardd verifies the peer UID via SO_PEERCRED.
+//
+// Security invariants:
+//   - guardd is the sole authority for policy decisions, approval verification,
+//     credential issuance, killswitch state, and audit-chain writes.
+//   - The Go gateway is a forwarder for approvals; it can never declare an
+//     approval itself.
+//   - All requests are fail-closed: if guardd is unreachable, the gateway must
+//     deny the action.
+//
+// TODO(0001): Define the concrete approval credential scheme (signed token,
+//   challenge-response, or hardware-backed). The interface and threat notes are
+//   specified here; the cryptographic details are intentionally left open.
+syntax = "proto3";
+
+package farwarden.guard.v1;
+
+option go_package = "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1;guardv1";
+
+// Risk level of an action. FORBIDDEN can never be executed by an agent.
+enum RiskLevel {
+  RISK_LEVEL_UNSPECIFIED = 0;
+  RISK_LEVEL_READ_ONLY = 1;
+  RISK_LEVEL_LOW = 2;
+  RISK_LEVEL_MEDIUM = 3;
+  RISK_LEVEL_HIGH = 4;
+  RISK_LEVEL_FORBIDDEN = 5;
+}
+
+// Device criticality tier.
+enum DeviceTier {
+  DEVICE_TIER_UNSPECIFIED = 0;
+  DEVICE_TIER_0 = 1; // Production
+  DEVICE_TIER_1 = 2; // Development / Cloud PCs
+  DEVICE_TIER_2 = 3; // Ephemeral, rebuildable
+}
+
+// The actor requesting an action. Identifies who/what is acting.
+message Actor {
+  // Stable identifier of the actor (e.g. an agent id or a human operator id).
+  string id = 1;
+  // Human-readable name of the actor.
+  string name = 2;
+}
+
+// A single action request to be evaluated by the policy engine.
+message Action {
+  // Canonical action name, e.g. "runbook:restart_service" or "exec:delete".
+  string name = 1;
+  // Risk level declared by the caller. guardd re-derives the authoritative
+  // risk from its own policy; this field is advisory only.
+  RiskLevel declared_risk = 2;
+  // A stable, non-secret summary of the parameters (for audit and approval).
+  // MUST NOT contain secrets or credentials.
+  string param_summary = 3;
+}
+
+// Result of a policy decision.
+message Decision {
+  enum Verdict {
+    VERDICT_UNSPECIFIED = 0;
+    VERDICT_ALLOW = 1;
+    VERDICT_NEEDS_APPROVAL = 2;
+    VERDICT_DENY = 3;
+  }
+  Verdict verdict = 1;
+  // Human-readable reason for the decision.
+  string reason = 2;
+  // Set when verdict == NEEDS_APPROVAL. Opaque handle for the approval flow.
+  string approval_id = 3;
+  // SHA-256 of the canonical request, used to bind an approval to this exact
+  // request. Hex-encoded.
+  string request_hash = 4;
+  // The authoritative risk level guardd assigned to this action.
+  RiskLevel effective_risk = 5;
+}
+
+// Request for a policy decision.
+message DecideRequest {
+  Actor actor = 1;
+  Action action = 2;
+  DeviceTier device_tier = 3;
+}
+
+message DecideResponse {
+  Decision decision = 1;
+}
+
+// Request to open an approval flow for an action that needs approval.
+message RequestApprovalRequest {
+  Actor actor = 1;
+  Action action = 2;
+  DeviceTier device_tier = 3;
+  // Human-readable context shown to the approver (no secrets).
+  string context = 4;
+}
+
+message RequestApprovalResponse {
+  Decision decision = 1;
+}
+
+// An approval credential submitted by a human operator through the Go gateway.
+// The gateway forwards this verbatim to guardd; guardd is the only verifier.
+message ApprovalCredential {
+  // Opaque credential blob. The concrete scheme is TODO(0001).
+  bytes token = 1;
+  // Optional proof-of-possession nonce.
+  bytes nonce = 2;
+}
+
+// Approve an open approval flow.
+message ApproveRequest {
+  string approval_id = 1;
+  ApprovalCredential credential = 2;
+}
+
+message ApproveResponse {
+  // True if guardd accepted the approval and the action may proceed.
+  bool approved = 1;
+  // Reason for rejection (e.g. expired, wrong request hash, invalid credential).
+  string reason = 2;
+}
+
+// Append an audit record to the hash chain.
+message AppendRequest {
+  // Canonical event type, e.g. "decision", "approval", "execution", "result".
+  string event_type = 1;
+  // Non-secret payload. MUST NOT contain secrets or credentials.
+  string payload = 2;
+  // Optional reference to a prior request hash to link related events.
+  string request_hash = 3;
+}
+
+message AppendResponse {
+  // Index of the appended record.
+  uint64 index = 1;
+  // SHA-256 of the appended record (hex).
+  string record_hash = 2;
+}
+
+// Verify the integrity of the entire audit hash chain.
+message VerifyChainRequest {}
+
+message VerifyChainResponse {
+  bool valid = 1;
+  // Number of records verified.
+  uint64 record_count = 2;
+  // Index of the first broken link, if any.
+  uint64 first_broken_index = 3;
+  string reason = 4;
+}
+
+// Issue a short-lived, scoped credential for an approved action.
+message IssueCredentialRequest {
+  // The approved action this credential is scoped to.
+  string action_name = 1;
+  // The device tier the credential is valid for.
+  DeviceTier device_tier = 2;
+  // TTL in seconds. guardd caps this to a configured maximum.
+  uint32 ttl_seconds = 3;
+  // The approval_id that authorized this issuance (if approval was required).
+  string approval_id = 4;
+}
+
+message IssueCredentialResponse {
+  // Opaque credential handle. The concrete format is TODO(0002).
+  string credential_id = 1;
+  // Expiry as Unix timestamp (seconds).
+  int64 expires_at = 2;
+  // Scopes the credential is valid for.
+  repeated string scopes = 3;
+}
+
+// Read the current killswitch state.
+message GetKillswitchRequest {}
+
+message GetKillswitchResponse {
+  bool enabled = 1;
+  // Unix timestamp when the killswitch was last changed.
+  int64 changed_at = 2;
+}
+
+// Set the killswitch state. When enabled, all non-read-only actions are denied.
+message SetKillswitchRequest {
+  bool enabled = 1;
+  // Reason for the change (audited).
+  string reason = 2;
+}
+
+message SetKillswitchResponse {
+  bool enabled = 1;
+}
+
+// The guardd service. All methods are served over a local Unix domain socket.
+service GuardService {
+  // Evaluate an action against policy.
+  rpc Decide(DecideRequest) returns (DecideResponse);
+  // Open an approval flow for an action that needs approval.
+  rpc RequestApproval(RequestApprovalRequest) returns (RequestApprovalResponse);
+  // Verify and accept an approval credential. Only guardd can approve.
+  rpc Approve(ApproveRequest) returns (ApproveResponse);
+  // Append an audit record to the hash chain.
+  rpc Append(AppendRequest) returns (AppendResponse);
+  // Verify the integrity of the audit hash chain.
+  rpc VerifyChain(VerifyChainRequest) returns (VerifyChainResponse);
+  // Issue a short-lived, scoped credential for an approved action.
+  rpc IssueCredential(IssueCredentialRequest) returns (IssueCredentialResponse);
+  // Read the killswitch state.
+  rpc GetKillswitch(GetKillswitchRequest) returns (GetKillswitchResponse);
+  // Set the killswitch state.
+  rpc SetKillswitch(SetKillswitchRequest) returns (SetKillswitchResponse);
+}
