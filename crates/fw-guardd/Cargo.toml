@@ -1,0 +1,35 @@
+[package]
+name = "fw-guardd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+hex.workspace = true
+sha2.workspace = true
+rusqlite.workspace = true
+async-stream.workspace = true
+nix.workspace = true
+fw-policy = { path = "../fw-policy" }
+fw-audit = { path = "../fw-audit" }
+fw-creds = { path = "../fw-creds" }
+
+[build-dependencies]
+tonic-prost-build.workspace = true
+prost-build.workspace = true
+protoc-bin-vendored.workspace = true
+
+[lints]
+workspace = true

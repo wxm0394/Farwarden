@@ -17,7 +17,9 @@ authors = ["Farwarden Authors"]
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 tonic = "0.14"
+tonic-prost = "0.14"
 prost = "0.14"
+prost-build = "0.14"
 rusqlite = { version = "0.37", features = ["bundled"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
@@ -29,4 +31,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hex = "0.4"
 proptest = "1"
 protoc-bin-vendored = "3"
-tonic-build = "0.14"
+tonic-prost-build = "0.14"
+async-stream = "0.3"
+nix = { version = "0.30", features = ["socket", "uio", "user"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
