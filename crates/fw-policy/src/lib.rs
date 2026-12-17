@@ -58,7 +58,10 @@ fn build_risk_map() -> std::collections::HashMap<&'static str, RiskLevel> {
     let mut map = std::collections::HashMap::with_capacity(entries.len());
     for e in entries {
         if e.description.trim().is_empty() {
-            panic!("action '{}' in actions.json has an empty description", e.name);
+            panic!(
+                "action '{}' in actions.json has an empty description",
+                e.name
+            );
         }
         let risk = match e.risk.as_str() {
             "read_only" => RiskLevel::ReadOnly,
