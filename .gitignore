@@ -1,0 +1,52 @@
+# --- Secrets & credentials ---
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+.env
+.env.*
+!.env.example
+config/*.local.yaml
+config/*.local.yml
+*.local.yaml
+*.local.yml
+
+# --- Audit database (guardd-owned) ---
+*.db
+*.db-wal
+*.db-shm
+audit/
+guardd-data/
+
+# --- Build artifacts ---
+target/
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# --- Go ---
+vendor/
+*.test
+*.out
+coverage.out
+coverage.html
+
+# --- Rust ---
+Cargo.lock.orig
+
+# --- Editor / OS ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Local tooling ---
+.golangci-cache/
