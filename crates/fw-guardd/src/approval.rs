@@ -207,7 +207,9 @@ mod tests {
     fn approval_with_valid_credential_succeeds() {
         let mut sm = ApprovalStateMachine::new();
         let flow = sm.open("reqhash", 60);
-        let approved = sm.approve(&flow.id, b"reqhash", flow.created_at + 1).unwrap();
+        let approved = sm
+            .approve(&flow.id, b"reqhash", flow.created_at + 1)
+            .unwrap();
         assert_eq!(approved.status, ApprovalStatus::Approved);
     }
 
@@ -215,7 +217,9 @@ mod tests {
     fn approval_with_wrong_request_hash_rejected() {
         let mut sm = ApprovalStateMachine::new();
         let flow = sm.open("reqhash", 60);
-        let err = sm.approve(&flow.id, b"otherhash", flow.created_at + 1).unwrap_err();
+        let err = sm
+            .approve(&flow.id, b"otherhash", flow.created_at + 1)
+            .unwrap_err();
         assert_eq!(err, ApprovalError::RequestHashMismatch(flow.id.clone()));
     }
 
@@ -238,8 +242,11 @@ mod tests {
     fn double_approval_rejected() {
         let mut sm = ApprovalStateMachine::new();
         let flow = sm.open("reqhash", 60);
-        sm.approve(&flow.id, b"reqhash", flow.created_at + 1).unwrap();
-        let err = sm.approve(&flow.id, b"reqhash", flow.created_at + 2).unwrap_err();
+        sm.approve(&flow.id, b"reqhash", flow.created_at + 1)
+            .unwrap();
+        let err = sm
+            .approve(&flow.id, b"reqhash", flow.created_at + 2)
+            .unwrap_err();
         assert_eq!(err, ApprovalError::AlreadyResolved(flow.id.clone()));
     }
 }

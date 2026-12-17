@@ -183,6 +183,7 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 		})
 		if err != nil {
 			g.audit(ctx, "decision", fmt.Sprintf("runbook=%s step=%d action=%s verdict=deny reason=guardd_unreachable", rb.Name, i, step.Action))
+			//nolint:nilerr // toolError returns a protocol error result, not a Go error
 			return toolError(fmt.Sprintf("step %d (%s): guardd unreachable; action denied (fail-closed)", i, step.Action)), nil
 		}
 		verdict := dec.GetDecision().GetVerdict()

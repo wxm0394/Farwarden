@@ -42,7 +42,7 @@ func runGateway(cfg Config) error {
 	if err != nil {
 		return err
 	}
-	defer guard.Close()
+	defer func() { _ = guard.Close() }()
 
 	am := newApprovalManager(guard)
 	// No approval channels are registered in the scaffold. A production

@@ -8,11 +8,7 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
-use fw_guardd::{
-    peer::verify_peer_uid,
-    server::GuardService,
-    AuditStore, KillswitchStore,
-};
+use fw_guardd::{peer::verify_peer_uid, server::GuardService, AuditStore, KillswitchStore};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -20,7 +16,11 @@ use tonic::transport::Server;
 use tracing::{error, info, warn};
 
 #[derive(Parser, Debug)]
-#[command(name = "farwarden-guardd", version, about = "Farwarden trusted core daemon")]
+#[command(
+    name = "farwarden-guardd",
+    version,
+    about = "Farwarden trusted core daemon"
+)]
 struct Args {
     /// Unix domain socket path.
     #[arg(long, default_value = "/run/farwarden/guardd.sock")]
@@ -66,12 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("killswitch store opened at {}", ks_path.display());
 
     // Build the service.
-    let service = GuardService::new(
-        audit,
-        killswitch,
-        args.allowed_uid,
-        args.approval_ttl,
-    );
+    let service = GuardService::new(audit, killswitch, args.allowed_uid, args.approval_ttl);
 
     // Prepare the socket.
     if args.socket.exists() {

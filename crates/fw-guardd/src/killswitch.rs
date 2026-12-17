@@ -33,21 +33,12 @@ pub enum KillswitchError {
 }
 
 /// Persisted killswitch state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct KillswitchState {
     /// Whether the killswitch is enabled.
     pub enabled: bool,
     /// Unix timestamp (seconds) when the state was last changed.
     pub changed_at: i64,
-}
-
-impl Default for KillswitchState {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            changed_at: 0,
-        }
-    }
 }
 
 /// The killswitch store, backed by a JSON file on disk.

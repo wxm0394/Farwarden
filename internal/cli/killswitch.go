@@ -24,7 +24,7 @@ func newKillswitchCmd(cfg Config) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				defer guard.Close()
+				defer func() { _ = guard.Close() }()
 				ks, err := guard.GetKillswitch(ctx, &guardv1.GetKillswitchRequest{})
 				if err != nil {
 					return fmt.Errorf("guardd unreachable: %w", err)
@@ -43,7 +43,7 @@ func newKillswitchCmd(cfg Config) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				defer guard.Close()
+				defer func() { _ = guard.Close() }()
 				enabled := args[0] == "true" || args[0] == "1" || args[0] == "on"
 				reason := args[1]
 				ks, err := guard.SetKillswitch(ctx, &guardv1.SetKillswitchRequest{

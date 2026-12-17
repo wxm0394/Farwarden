@@ -91,7 +91,7 @@ func runRunbook(cfg Config, deviceID, rbName string) error {
 	if err != nil {
 		return err
 	}
-	defer guard.Close()
+	defer func() { _ = guard.Close() }()
 
 	tier := tierToProto(device.Tier)
 	actor := &guardv1.Actor{Id: "cli-operator", Name: "CLI Operator"}

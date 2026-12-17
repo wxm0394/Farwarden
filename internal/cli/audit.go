@@ -24,7 +24,7 @@ func newAuditCmd(cfg Config) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				defer guard.Close()
+				defer func() { _ = guard.Close() }()
 				resp, err := guard.VerifyChain(ctx, &guardv1.VerifyChainRequest{})
 				if err != nil {
 					return fmt.Errorf("guardd unreachable: %w", err)

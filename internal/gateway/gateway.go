@@ -77,9 +77,7 @@ func New(guard GuardClient, opts Options) (*Gateway, error) {
 		logger:   opts.Logger,
 	}
 
-	if err := g.registerTools(); err != nil {
-		return nil, err
-	}
+	g.registerTools()
 	return g, nil
 }
 
@@ -92,7 +90,7 @@ func (g *Gateway) Server() *mcp.Server {
 }
 
 // registerTools registers all MCP tools exposed by the gateway.
-func (g *Gateway) registerTools() error {
+func (g *Gateway) registerTools() {
 	tools := []struct {
 		tool *mcp.Tool
 		hdl  mcp.ToolHandler
@@ -108,7 +106,6 @@ func (g *Gateway) registerTools() error {
 	for _, t := range tools {
 		g.server.AddTool(t.tool, t.hdl)
 	}
-	return nil
 }
 
 // toolResult builds a successful text result.

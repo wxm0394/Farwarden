@@ -26,11 +26,11 @@ type Snapshot struct {
 
 // DeviceState is the captured state of a single device.
 type DeviceState struct {
-	ID      string            `json:"id"`
-	Name    string            `json:"name"`
+	ID      string               `json:"id"`
+	Name    string               `json:"name"`
 	Tier    inventory.DeviceTier `json:"tier"`
-	Address string            `json:"address"`
-	Labels  map[string]string `json:"labels,omitempty"`
+	Address string               `json:"address"`
+	Labels  map[string]string    `json:"labels,omitempty"`
 }
 
 // Capture builds a snapshot from an inventory at the current time.

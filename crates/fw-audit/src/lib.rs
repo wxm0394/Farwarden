@@ -187,7 +187,9 @@ impl AuditStore {
 
     /// Number of records in the chain.
     pub fn count(&self) -> Result<u64, AuditError> {
-        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0))?;
+        let n: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM audit", [], |r| r.get(0))?;
         Ok(n as u64)
     }
 

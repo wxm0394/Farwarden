@@ -22,9 +22,9 @@ sha2.workspace = true
 rusqlite.workspace = true
 async-stream.workspace = true
 nix.workspace = true
-fw-policy = { path = "../fw-policy" }
-fw-audit = { path = "../fw-audit" }
-fw-creds = { path = "../fw-creds" }
+fw-policy = { path = "../fw-policy", version = "0.1.0" }
+fw-audit = { path = "../fw-audit", version = "0.1.0" }
+fw-creds = { path = "../fw-creds", version = "0.1.0" }
 
 [build-dependencies]
 tonic-prost-build.workspace = true

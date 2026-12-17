@@ -35,7 +35,7 @@ type Options struct {
 }
 
 // New dials the guardd Unix domain socket and returns a fail-closed client.
-func New(ctx context.Context, opts Options) (*Client, error) {
+func New(_ context.Context, opts Options) (*Client, error) {
 	if opts.Socket == "" {
 		return nil, fmt.Errorf("guardclient: socket path is required")
 	}
@@ -43,15 +43,12 @@ func New(ctx context.Context, opts Options) (*Client, error) {
 		opts.DialTimeout = 5 * time.Second
 	}
 
-	dialCtx, cancel := context.WithTimeout(ctx, opts.DialTimeout)
-	defer cancel()
-
-	conn, err := grpc.DialContext(
-		dialCtx,
+	conn, err := grpc.NewClient(
 		"unix://"+opts.Socket,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			var d net.Dialer
+			d.Timeout = opts.DialTimeout
 			return d.DialContext(ctx, "unix", opts.Socket)
 		}),
 	)

@@ -237,11 +237,11 @@ impl guard::guard_service_server::GuardService for GuardService {
         let credential = req.credential.unwrap_or_default();
         let now = now_secs();
 
-        let result = self
-            .approvals
-            .lock()
-            .unwrap()
-            .approve(&req.approval_id, &credential.token, now);
+        let result =
+            self.approvals
+                .lock()
+                .unwrap()
+                .approve(&req.approval_id, &credential.token, now);
 
         match result {
             Ok(flow) => {
@@ -257,7 +257,10 @@ impl guard::guard_service_server::GuardService for GuardService {
                 }))
             }
             Err(e) => {
-                let payload = format!("approval_id={} status=rejected reason={}", req.approval_id, e);
+                let payload = format!(
+                    "approval_id={} status=rejected reason={}",
+                    req.approval_id, e
+                );
                 self.audit
                     .lock()
                     .unwrap()
@@ -281,7 +284,11 @@ impl guard::guard_service_server::GuardService for GuardService {
             .audit
             .lock()
             .unwrap()
-            .append(&req.event_type, &req.payload, Some(req.request_hash.as_str()))
+            .append(
+                &req.event_type,
+                &req.payload,
+                Some(req.request_hash.as_str()),
+            )
             .map_err(|e| Status::internal(e.to_string()))?;
         Ok(Response::new(guard::AppendResponse {
             index: record.index,
@@ -340,7 +347,9 @@ impl guard::guard_service_server::GuardService for GuardService {
             .decide(&actor, &action, tier)
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
         if matches!(decision, Decision::Deny { .. }) {
-            return Err(Status::permission_denied("action is not allowed a credential"));
+            return Err(Status::permission_denied(
+                "action is not allowed a credential",
+            ));
         }
 
         let scopes = vec![format!("action:{}", req.action_name)];
@@ -417,6 +426,9 @@ pub fn allowed_uid(service: &GuardService) -> u32 {
 }
 
 /// The peer verification function used by the transport layer.
-pub fn verify_peer(stream: &std::os::unix::net::UnixStream, allowed: u32) -> Result<u32, peer::PeerError> {
+pub fn verify_peer(
+    stream: &std::os::unix::net::UnixStream,
+    allowed: u32,
+) -> Result<u32, peer::PeerError> {
     peer::verify_peer_uid(stream, allowed)
 }

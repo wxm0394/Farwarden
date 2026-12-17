@@ -204,7 +204,10 @@ impl PolicyEngine {
         // 1. Hardcoded FORBIDDEN list — cannot be overridden.
         if FORBIDDEN_ACTIONS.contains(&action.name.as_str()) {
             return Ok(Decision::Deny {
-                reason: format!("action '{}' is on the hardcoded FORBIDDEN list", action.name),
+                reason: format!(
+                    "action '{}' is on the hardcoded FORBIDDEN list",
+                    action.name
+                ),
             });
         }
 
@@ -307,7 +310,11 @@ mod tests {
     #[test]
     fn read_only_actions_are_allowed() {
         let engine = PolicyEngine::new();
-        for name in ["runbook:disk_usage", "runbook:service_status", "runbook:tail_logs"] {
+        for name in [
+            "runbook:disk_usage",
+            "runbook:service_status",
+            "runbook:tail_logs",
+        ] {
             for tier in [DeviceTier::Tier0, DeviceTier::Tier1, DeviceTier::Tier2] {
                 let d = engine.decide(&actor(), &action(name), tier).unwrap();
                 assert!(
@@ -326,21 +333,34 @@ mod tests {
         let engine = PolicyEngine::new();
         // Tier 0: MEDIUM requires approval.
         let d = engine
-            .decide(&actor(), &action("runbook:deploy_release"), DeviceTier::Tier0)
+            .decide(
+                &actor(),
+                &action("runbook:deploy_release"),
+                DeviceTier::Tier0,
+            )
             .unwrap();
         assert!(matches!(d, Decision::NeedsApproval { .. }));
 
         // Tier 1/2: MEDIUM is allowed.
         for tier in [DeviceTier::Tier1, DeviceTier::Tier2] {
-            let d = engine.decide(&actor(), &action("runbook:deploy_release"), tier).unwrap();
-            assert!(d.is_allow(), "MEDIUM on tier {:?} should be allowed, got {:?}", tier, d);
+            let d = engine
+                .decide(&actor(), &action("runbook:deploy_release"), tier)
+                .unwrap();
+            assert!(
+                d.is_allow(),
+                "MEDIUM on tier {:?} should be allowed, got {:?}",
+                tier,
+                d
+            );
         }
     }
 
     #[test]
     fn empty_action_name_is_error() {
         let engine = PolicyEngine::new();
-        let err = engine.decide(&actor(), &action(""), DeviceTier::Tier0).unwrap_err();
+        let err = engine
+            .decide(&actor(), &action(""), DeviceTier::Tier0)
+            .unwrap_err();
         assert_eq!(err, PolicyError::EmptyActionName);
     }
 
@@ -362,6 +382,4 @@ mod tests {
             }
         });
     }
-
-
 }

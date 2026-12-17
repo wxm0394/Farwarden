@@ -60,7 +60,7 @@ type Result struct {
 
 // Manager coordinates approval flows with guardd and channels.
 type Manager struct {
-	guard   GuardClient
+	guard    GuardClient
 	channels map[string]Channel
 	flows    map[string]*Flow
 	mu       sync.Mutex

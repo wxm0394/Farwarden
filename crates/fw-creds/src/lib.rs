@@ -200,7 +200,9 @@ mod tests {
     fn dummy_broker_rejects_ttl_too_long() {
         let broker = DummyBroker::new(300);
         assert_eq!(
-            broker.issue("runbook:restart_service", &[], 301).unwrap_err(),
+            broker
+                .issue("runbook:restart_service", &[], 301)
+                .unwrap_err(),
             CredError::TtlTooLong {
                 requested: 301,
                 max: 300
