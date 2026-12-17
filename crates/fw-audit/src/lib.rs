@@ -154,10 +154,15 @@ impl AuditStore {
     ///
     /// Returns the number of records verified on success, or a
     /// [`AuditError::ChainBroken`] describing the first broken link.
+    ///
+    /// An empty chain is trivially consistent and verifies as valid with a
+    /// count of `0`; it is not an error. This lets a freshly-started guardd
+    /// (which appends a `guardd_start` record on boot) report a valid chain
+    /// even before any decision has been recorded.
     pub fn verify(&self) -> Result<u64, AuditError> {
         let records = self.all_records()?;
         if records.is_empty() {
-            return Err(AuditError::EmptyChain);
+            return Ok(0);
         }
         let mut prev_hash = String::new();
         for record in &records {
@@ -302,9 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_chain_verify_errors() {
+    fn empty_chain_verifies_valid_with_zero_count() {
+        // An empty chain is a valid (trivially consistent) chain: there is
+        // nothing to tamper with. verify() must report valid with count 0,
+        // not an error. Regression: previously an empty chain was treated as
+        // an error, which made a freshly-started guardd report an invalid
+        // audit chain.
         let store = AuditStore::open_in_memory().unwrap();
-        assert!(matches!(store.verify(), Err(AuditError::EmptyChain)));
+        assert_eq!(store.verify().unwrap(), 0);
     }
 
     #[test]

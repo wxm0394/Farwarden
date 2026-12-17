@@ -312,7 +312,6 @@ impl guard::guard_service_server::GuardService for GuardService {
             Err(e) => {
                 let (index, reason) = match &e {
                     fw_audit::AuditError::ChainBroken { index, reason } => (*index, reason.clone()),
-                    fw_audit::AuditError::EmptyChain => (0, "empty chain".to_string()),
                     other => (0, other.to_string()),
                 };
                 Ok(Response::new(guard::VerifyChainResponse {
