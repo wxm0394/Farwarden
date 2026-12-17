@@ -1,0 +1,10 @@
+# Tail the last N lines of a log file. Read-only.
+name: tail_logs
+description: "Tail the last N lines of a log file"
+risk: read_only
+steps:
+  - action: exec:tail_logs
+    description: "Tail log file"
+    params:
+      path: "/var/log/nginx/access.log"
+      lines: "50"

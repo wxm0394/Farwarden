@@ -1,0 +1,9 @@
+# Roll back a release. High risk: requires approval on tier0 and tier1.
+name: rollback
+description: "Roll back to a previous release"
+risk: high
+steps:
+  - action: exec:rollback
+    description: "Roll back the release"
+    params:
+      release: "v1.2.2"

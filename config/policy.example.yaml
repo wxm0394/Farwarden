@@ -1,0 +1,22 @@
+# Farwarden policy configuration example.
+# Copy to config/policy.yaml and customize.
+#
+# NOTE: The FORBIDDEN action list is hardcoded in the Rust trusted core
+# (crates/fw-policy) and CANNOT be overridden by this file. This file only
+# configures the tier-based approval thresholds for non-forbidden actions.
+#
+# The authoritative risk for every action is re-derived by guardd from its own
+# policy; the declared_risk in a request is advisory only.
+
+# Approval thresholds per device tier.
+# An action whose risk is at or above the threshold requires approval.
+approval_thresholds:
+  tier0: medium   # production: medium+ requires approval
+  tier1: high     # dev/cloud: only high+ requires approval
+  tier2: forbidden # ephemeral: nothing requires approval (rebuildable)
+
+# Default approval TTL in seconds. guardd caps this to its configured maximum.
+approval_ttl_seconds: 1800
+
+# Maximum credential TTL in seconds.
+max_credential_ttl_seconds: 300

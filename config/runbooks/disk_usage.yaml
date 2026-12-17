@@ -1,0 +1,9 @@
+# Report disk usage on a path. Read-only.
+name: disk_usage
+description: "Report disk usage for a given path"
+risk: read_only
+steps:
+  - action: exec:disk_usage
+    description: "Check disk usage"
+    params:
+      path: "/var"

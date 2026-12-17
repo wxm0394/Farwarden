@@ -1,0 +1,39 @@
+# Farwarden device inventory example.
+# Copy to config/inventory.yaml and customize.
+# All fields are validated strictly; no shell interpolation is ever performed.
+devices:
+  - id: web-01
+    name: "Web Server 01 (Production)"
+    tier: tier0
+    address: "192.0.2.10:22"
+    labels:
+      role: web
+      env: prod
+      region: us-east-1
+
+  - id: db-01
+    name: "Database Server 01 (Production)"
+    tier: tier0
+    address: "192.0.2.20:22"
+    labels:
+      role: db
+      env: prod
+      region: us-east-1
+
+  - id: dev-01
+    name: "Developer Workstation"
+    tier: tier1
+    address: "192.0.2.100:22"
+    labels:
+      role: dev
+      env: dev
+      owner: alice
+
+  - id: ci-runner-01
+    name: "CI Runner (Ephemeral)"
+    tier: tier2
+    address: "192.0.2.200:22"
+    labels:
+      role: ci
+      env: ci
+      rebuildable: "true"

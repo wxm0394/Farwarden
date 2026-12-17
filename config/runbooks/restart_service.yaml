@@ -1,0 +1,9 @@
+# Restart a service. Medium risk: requires approval on tier0.
+name: restart_service
+description: "Restart a systemd service"
+risk: medium
+steps:
+  - action: exec:restart_service
+    description: "Restart the service"
+    params:
+      service: "nginx"

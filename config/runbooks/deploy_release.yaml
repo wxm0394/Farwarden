@@ -1,0 +1,9 @@
+# Deploy a release. High risk: requires approval on tier0 and tier1.
+name: deploy_release
+description: "Deploy a new release to the device"
+risk: high
+steps:
+  - action: exec:deploy_release
+    description: "Deploy the release"
+    params:
+      release: "v1.2.3"

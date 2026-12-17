@@ -1,0 +1,48 @@
+# Farwarden approval channels configuration example.
+# Copy to config/approvals.yaml and customize.
+#
+# The gateway is a forwarder for approvals; it never declares an approval
+# itself. It opens an approval flow with guardd, delivers the request via a
+# channel (Slack, PagerDuty, email, etc.), collects the credential, and
+# forwards it verbatim to guardd. guardd is the sole verifier.
+
+channels:
+  # Slack channel example (requires Slack app with chat:write, commands scopes)
+  - name: slack-ops
+    type: slack
+    config:
+      # Slack bot token (store in secret manager, not in this file)
+      bot_token: "<REDACTED>"
+      # Channel ID or name (e.g., "#ops-approvals")
+      channel: "#ops-approvals"
+      # Optional: user group to mention (e.g., "@oncall")
+      mention: "@oncall"
+
+  # PagerDuty channel example
+  - name: pagerduty-oncall
+    type: pagerduty
+    config:
+      # PagerDuty API token (store in secret manager)
+      api_token: "<REDACTED>"
+      # Service ID to create incidents on
+      service_id: "PXXXXXX"
+      # Optional: urgency (high/low)
+      urgency: "high"
+
+  # Email channel example
+  - name: email-security
+    type: email
+    config:
+      # SMTP server
+      smtp_host: "smtp.example.com"
+      smtp_port: 587
+      # Credentials (store in secret manager)
+      username: "<REDACTED>"
+      password: "<REDACTED>"
+      # Recipients
+      to:
+        - "security@example.com"
+      from: "farwarden@example.com"
+
+# Default channel to use if none specified.
+default_channel: "slack-ops"

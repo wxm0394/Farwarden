@@ -1,0 +1,9 @@
+# Report the status of a service. Read-only.
+name: service_status
+description: "Report the status of a systemd service"
+risk: read_only
+steps:
+  - action: exec:service_status
+    description: "Check service status"
+    params:
+      service: "nginx"
