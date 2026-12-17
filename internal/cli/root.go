@@ -53,6 +53,7 @@ entrypoint for operators.`,
 		newAuditCmd(cfg),
 		newKillswitchCmd(cfg),
 		newGatewayCmd(cfg),
+		newPolicyCmd(cfg),
 	)
 
 	return root

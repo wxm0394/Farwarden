@@ -83,7 +83,7 @@ impl GuardService {
                 reason,
                 approval_id: String::new(),
                 request_hash: String::new(),
-                effective_risk: RiskLevel::Forbidden as i32,
+                effective_risk: risk_to_proto(RiskLevel::Forbidden),
             },
         }
     }

@@ -5,9 +5,11 @@
 # it. It verifies the core security invariants:
 #   - guardd starts and listens on the UDS.
 #   - The CLI can query the killswitch.
-#   - The audit chain verifies.
-#   - A read-only runbook is allowed.
-#   - A forbidden action is denied.
+#   - The audit chain verifies (empty and after operations).
+#   - A read-only runbook is allowed on tier2 and tier0.
+#   - A HIGH runbook on tier0 needs approval.
+#   - A FORBIDDEN action is denied.
+#   - The `farwarden policy decide` subcommand works.
 #
 # Usage: ./test/e2e/smoke.sh
 set -euo pipefail
@@ -69,16 +71,23 @@ if ! echo "$VERIFY" | grep -q "valid=true"; then
     exit 1
 fi
 
-echo "==> Running read-only runbook (disk_usage)"
-# Use a minimal inventory and runbook for the smoke test.
+# Create inventory with tier0 and tier2 devices.
 cat > "$TMPDIR/inventory.yaml" <<'EOF'
 devices:
-  - id: smoke-01
-    name: Smoke Test Device
+  - id: prod-01
+    name: Production Server
+    tier: tier0
+    address: "192.0.2.10:22"
+  - id: ephemeral-01
+    name: Ephemeral Test Node
     tier: tier2
-    address: "192.0.2.1:22"
+    address: "192.0.2.20:22"
 EOF
+
+# Create runbooks directory with all test runbooks.
 mkdir -p "$TMPDIR/runbooks"
+
+# Read-only runbook (disk_usage)
 cat > "$TMPDIR/runbooks/disk_usage.yaml" <<'EOF'
 name: disk_usage
 description: "Report disk usage"
@@ -89,22 +98,125 @@ steps:
       path: "/var"
 EOF
 
+# HIGH runbook (deploy_release)
+cat > "$TMPDIR/runbooks/deploy_release.yaml" <<'EOF'
+name: deploy_release
+description: "Deploy a new release"
+risk: high
+steps:
+  - action: exec:deploy_release
+    params:
+      release: "v1.2.3"
+EOF
+
+# FORBIDDEN action test (we'll use policy decide directly)
+# No runbook needed for FORBIDDEN test.
+
+echo "==> Test 1: read-only runbook on tier2 (ephemeral) -> ALLOWED"
 RUN=$("$CLI" \
     --socket "$SOCKET" \
     --inventory "$TMPDIR/inventory.yaml" \
     --runbooks "$TMPDIR/runbooks" \
-    runbook run smoke-01 disk_usage)
+    runbook run ephemeral-01 disk_usage)
 echo "    $RUN"
+if ! echo "$RUN" | grep -q "ALLOWED"; then
+    echo "FAIL: read-only runbook on tier2 should be ALLOWED" >&2
+    exit 1
+fi
 if ! echo "$RUN" | grep -q "dry-run"; then
     echo "FAIL: read-only runbook should execute in dry-run mode" >&2
     exit 1
 fi
 
-echo "==> Verifying audit chain (after runbook)"
+echo "==> Test 2: read-only runbook on tier0 (production) -> ALLOWED"
+RUN=$("$CLI" \
+    --socket "$SOCKET" \
+    --inventory "$TMPDIR/inventory.yaml" \
+    --runbooks "$TMPDIR/runbooks" \
+    runbook run prod-01 disk_usage)
+echo "    $RUN"
+if ! echo "$RUN" | grep -q "ALLOWED"; then
+    echo "FAIL: read-only runbook on tier0 should be ALLOWED" >&2
+    exit 1
+fi
+if ! echo "$RUN" | grep -q "dry-run"; then
+    echo "FAIL: read-only runbook should execute in dry-run mode" >&2
+    exit 1
+fi
+
+echo "==> Test 3: HIGH runbook on tier0 (production) -> NEEDS_APPROVAL"
+RUN=$("$CLI" \
+    --socket "$SOCKET" \
+    --inventory "$TMPDIR/inventory.yaml" \
+    --runbooks "$TMPDIR/runbooks" \
+    runbook run prod-01 deploy_release)
+echo "    $RUN"
+if ! echo "$RUN" | grep -q "NEEDS_APPROVAL"; then
+    echo "FAIL: HIGH runbook on tier0 should be NEEDS_APPROVAL" >&2
+    exit 1
+fi
+
+echo "==> Test 4: FORBIDDEN action via policy decide -> DENY"
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "data:delete" tier0)
+echo "    $DECIDE"
+if ! echo "$DECIDE" | grep -q "VERDICT_DENY"; then
+    echo "FAIL: FORBIDDEN action should be DENY" >&2
+    exit 1
+fi
+if ! echo "$DECIDE" | grep -q "RISK_LEVEL_FORBIDDEN"; then
+    echo "FAIL: FORBIDDEN action should have RISK_LEVEL_FORBIDDEN" >&2
+    exit 1
+fi
+
+echo "==> Test 5: policy decide for read-only action on tier0 -> ALLOW"
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:disk_usage" tier0)
+echo "    $DECIDE"
+if ! echo "$DECIDE" | grep -q "VERDICT_ALLOW"; then
+    echo "FAIL: read-only action on tier0 should be ALLOW" >&2
+    exit 1
+fi
+if ! echo "$DECIDE" | grep -q "RISK_LEVEL_READ_ONLY"; then
+    echo "FAIL: read-only action should have RISK_LEVEL_READ_ONLY" >&2
+    exit 1
+fi
+
+echo "==> Test 6: policy decide for HIGH action on tier0 -> NEEDS_APPROVAL"
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:deploy_release" tier0)
+echo "    $DECIDE"
+if ! echo "$DECIDE" | grep -q "VERDICT_NEEDS_APPROVAL"; then
+    echo "FAIL: HIGH action on tier0 should be NEEDS_APPROVAL" >&2
+    exit 1
+fi
+if ! echo "$DECIDE" | grep -q "RISK_LEVEL_HIGH"; then
+    echo "FAIL: HIGH action should have RISK_LEVEL_HIGH" >&2
+    exit 1
+fi
+
+echo "==> Test 7: policy decide for MEDIUM action on tier0 -> NEEDS_APPROVAL"
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:restart_service" tier0)
+echo "    $DECIDE"
+if ! echo "$DECIDE" | grep -q "VERDICT_NEEDS_APPROVAL"; then
+    echo "FAIL: MEDIUM action on tier0 should be NEEDS_APPROVAL" >&2
+    exit 1
+fi
+if ! echo "$DECIDE" | grep -q "RISK_LEVEL_MEDIUM"; then
+    echo "FAIL: MEDIUM action should have RISK_LEVEL_MEDIUM" >&2
+    exit 1
+fi
+
+echo "==> Test 8: policy decide for MEDIUM action on tier2 -> ALLOW"
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:restart_service" tier2)
+echo "    $DECIDE"
+if ! echo "$DECIDE" | grep -q "VERDICT_ALLOW"; then
+    echo "FAIL: MEDIUM action on tier2 should be ALLOW" >&2
+    exit 1
+fi
+
+echo "==> Verifying audit chain (after runbooks and decisions)"
 VERIFY=$("$CLI" --socket "$SOCKET" audit verify)
 echo "    $VERIFY"
 if ! echo "$VERIFY" | grep -q "valid=true"; then
-    echo "FAIL: audit chain should verify after runbook" >&2
+    echo "FAIL: audit chain should verify after operations" >&2
     exit 1
 fi
 
