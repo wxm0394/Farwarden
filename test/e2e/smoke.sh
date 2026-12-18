@@ -109,6 +109,17 @@ steps:
       release: "v1.2.3"
 EOF
 
+# MEDIUM runbook (restart_service) - for killswitch test
+cat > "$TMPDIR/runbooks/restart_service.yaml" <<'EOF'
+name: restart_service
+description: "Restart a systemd service"
+risk: medium
+steps:
+  - action: exec:restart_service
+    params:
+      service: "nginx"
+EOF
+
 # FORBIDDEN action test (we'll use policy decide directly)
 # No runbook needed for FORBIDDEN test.
 
@@ -145,14 +156,28 @@ if ! echo "$RUN" | grep -q "dry-run"; then
 fi
 
 echo "==> Test 3: HIGH runbook on tier0 (production) -> NEEDS_APPROVAL"
+# Capture exit code; NEEDS_APPROVAL should exit 3
+set +e
 RUN=$("$CLI" \
     --socket "$SOCKET" \
     --inventory "$TMPDIR/inventory.yaml" \
     --runbooks "$TMPDIR/runbooks" \
     runbook run prod-01 deploy_release)
+EXIT_CODE=$?
+set -e
 echo "    $RUN"
+echo "    exit code: $EXIT_CODE"
 if ! echo "$RUN" | grep -q "NEEDS_APPROVAL"; then
     echo "FAIL: HIGH runbook on tier0 should be NEEDS_APPROVAL" >&2
+    exit 1
+fi
+if [ "$EXIT_CODE" -ne 3 ]; then
+    echo "FAIL: NEEDS_APPROVAL should exit with code 3, got $EXIT_CODE" >&2
+    exit 1
+fi
+# Verify no step execution output (no dry-run, no step)
+if echo "$RUN" | grep -q "dry-run" || echo "$RUN" | grep -q "step"; then
+    echo "FAIL: steps should not be executed on NEEDS_APPROVAL" >&2
     exit 1
 fi
 
@@ -233,6 +258,37 @@ VERIFY=$("$CLI" --socket "$SOCKET" audit verify)
 echo "    $VERIFY"
 if ! echo "$VERIFY" | grep -q "valid=true"; then
     echo "FAIL: audit chain should verify after killswitch" >&2
+    exit 1
+fi
+
+echo "==> Test 9: killswitch blocks MEDIUM runbook on tier2 (restart_service)"
+# Enable killswitch first (already enabled from previous test)
+# Capture exit code; DENY should exit 4
+set +e
+RUN=$("$CLI" \
+    --socket "$SOCKET" \
+    --inventory "$TMPDIR/inventory.yaml" \
+    --runbooks "$TMPDIR/runbooks" \
+    runbook run ephemeral-01 restart_service)
+EXIT_CODE=$?
+set -e
+echo "    $RUN"
+echo "    exit code: $EXIT_CODE"
+if ! echo "$RUN" | grep -q "DENY"; then
+    echo "FAIL: killswitch should block MEDIUM runbook on tier2" >&2
+    exit 1
+fi
+if ! echo "$RUN" | grep -q "killswitch is enabled"; then
+    echo "FAIL: killswitch reason should be mentioned" >&2
+    exit 1
+fi
+if [ "$EXIT_CODE" -ne 4 ]; then
+    echo "FAIL: DENY should exit with code 4, got $EXIT_CODE" >&2
+    exit 1
+fi
+# Verify no step execution output
+if echo "$RUN" | grep -q "dry-run" || echo "$RUN" | grep -q "step"; then
+    echo "FAIL: steps should not be executed when killswitch blocks" >&2
     exit 1
 fi
 

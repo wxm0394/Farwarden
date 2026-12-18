@@ -46,6 +46,42 @@ func (allowGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) 
 	return &guardv1.GetKillswitchResponse{Enabled: false}, nil
 }
 
+// denyGuard is a GuardClient that always denies.
+type denyGuard struct{}
+
+func (denyGuard) Decide(_ context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
+	return &guardv1.DecideResponse{
+		Decision: &guardv1.Decision{
+			Verdict: guardv1.Decision_VERDICT_DENY,
+			Reason:  "forbidden action",
+		},
+	}, nil
+}
+func (denyGuard) Append(context.Context, *guardv1.AppendRequest) (*guardv1.AppendResponse, error) {
+	return &guardv1.AppendResponse{Index: 1, RecordHash: "abc"}, nil
+}
+func (denyGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error) {
+	return &guardv1.GetKillswitchResponse{Enabled: false}, nil
+}
+
+// needsApprovalGuard is a GuardClient that always returns NEEDS_APPROVAL.
+type needsApprovalGuard struct{}
+
+func (needsApprovalGuard) Decide(_ context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
+	return &guardv1.DecideResponse{
+		Decision: &guardv1.Decision{
+			Verdict: guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+			Reason:  "needs approval",
+		},
+	}, nil
+}
+func (needsApprovalGuard) Append(context.Context, *guardv1.AppendRequest) (*guardv1.AppendResponse, error) {
+	return &guardv1.AppendResponse{Index: 1, RecordHash: "abc"}, nil
+}
+func (needsApprovalGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error) {
+	return &guardv1.GetKillswitchResponse{Enabled: false}, nil
+}
+
 func testInventory() *inventory.Inventory {
 	inv, _ := inventory.Parse([]byte(`
 devices:
@@ -161,5 +197,80 @@ func TestGatewayRunbookRunAllowed(t *testing.T) {
 	}
 	if !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "dry-run") {
 		t.Fatalf("expected dry-run output, got: %v", res.Content[0].(*mcp.TextContent).Text)
+	}
+}
+
+// TestGatewayRunbookRunDenied verifies that when guardd returns DENY, the
+// gateway returns a result with the DENY verdict and does NOT execute any steps.
+func TestGatewayRunbookRunDenied(t *testing.T) {
+	gw, err := New(denyGuard{}, Options{
+		Inventory: testInventory(),
+		Runbooks:  testRunbooks(),
+		Executors: testRegistry(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	args, _ := json.Marshal(map[string]any{
+		"device_id": "web-01",
+		"runbook":   "disk_usage",
+	})
+	req := &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{
+			Name:      "runbook_run",
+			Arguments: args,
+		},
+	}
+	res, err := gw.handleRunbookRun(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRunbookRun: %v", err)
+	}
+	// The gateway returns a non-error result with the verdict info for DENY
+	text := res.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, "DENY") && !strings.Contains(text, "forbidden") {
+		t.Fatalf("unexpected result: %v", text)
+	}
+	// Verify no step execution output (no "dry-run", no "step")
+	if strings.Contains(text, "dry-run") || strings.Contains(text, "step") {
+		t.Fatalf("steps should not be executed on DENY, got: %v", text)
+	}
+}
+
+// TestGatewayRunbookRunNeedsApproval verifies that when guardd returns
+// NEEDS_APPROVAL, the gateway returns a result with the NEEDS_APPROVAL verdict
+// and does NOT execute any steps.
+func TestGatewayRunbookRunNeedsApproval(t *testing.T) {
+	gw, err := New(needsApprovalGuard{}, Options{
+		Inventory: testInventory(),
+		Runbooks:  testRunbooks(),
+		Executors: testRegistry(t),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	args, _ := json.Marshal(map[string]any{
+		"device_id": "web-01",
+		"runbook":   "disk_usage",
+	})
+	req := &mcp.CallToolRequest{
+		Params: &mcp.CallToolParamsRaw{
+			Name:      "runbook_run",
+			Arguments: args,
+		},
+	}
+	res, err := gw.handleRunbookRun(context.Background(), req)
+	if err != nil {
+		t.Fatalf("handleRunbookRun: %v", err)
+	}
+	// The gateway returns a non-error result with the verdict info for NEEDS_APPROVAL
+	text := res.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, "NEEDS_APPROVAL") && !strings.Contains(text, "needs approval") {
+		t.Fatalf("unexpected result: %v", text)
+	}
+	// Verify no step execution output (no "dry-run", no "step")
+	if strings.Contains(text, "dry-run") || strings.Contains(text, "step") {
+		t.Fatalf("steps should not be executed on NEEDS_APPROVAL, got: %v", text)
 	}
 }

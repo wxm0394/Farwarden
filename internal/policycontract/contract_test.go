@@ -46,7 +46,8 @@ type actionEntry struct {
 }
 
 // loadActions reads and parses policy/actions.json.
-func loadActions(t *testing.T, path string) map[string]actionEntry {
+// Returns the entries as a slice (preserving order) and a map for lookup.
+func loadActions(t *testing.T, path string) ([]actionEntry, map[string]actionEntry) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -60,7 +61,7 @@ func loadActions(t *testing.T, path string) map[string]actionEntry {
 	for _, e := range entries {
 		m[e.Name] = e
 	}
-	return m
+	return entries, m
 }
 
 // TestRunbooksMatchActionsJSON asserts that every runbook under
@@ -70,7 +71,7 @@ func loadActions(t *testing.T, path string) map[string]actionEntry {
 // the authoritative risk compiled into the trusted core.
 func TestRunbooksMatchActionsJSON(t *testing.T) {
 	root := moduleRoot(t)
-	actions := loadActions(t, actionsJSONPath(t))
+	entries, actions := loadActions(t, actionsJSONPath(t))
 
 	runbooksDir := filepath.Join(root, "config", "runbooks")
 	rbs, err := runbooks.LoadDir(runbooksDir)
@@ -89,6 +90,99 @@ func TestRunbooksMatchActionsJSON(t *testing.T) {
 		}
 		if entry.Risk != string(rb.Risk) {
 			t.Errorf("runbook %q risk mismatch: yaml=%q actions.json=%q", rb.Name, rb.Risk, entry.Risk)
+		}
+	}
+
+	// Verify no duplicate action names in actions.json
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if seen[e.Name] {
+			t.Errorf("duplicate action name %q in actions.json", e.Name)
+		}
+		seen[e.Name] = true
+	}
+}
+
+// TestActionsJSONValidRiskEnum asserts that every risk value in actions.json
+// is one of the valid enum values.
+func TestActionsJSONValidRiskEnum(t *testing.T) {
+	_, actions := loadActions(t, actionsJSONPath(t))
+
+	validRisks := map[string]bool{
+		"read_only": true,
+		"low":       true,
+		"medium":    true,
+		"high":      true,
+		// "forbidden" is NOT valid in actions.json — it is hardcoded only
+	}
+
+	for name, entry := range actions {
+		if !validRisks[entry.Risk] {
+			t.Errorf("action %q has invalid risk %q; valid values are: read_only, low, medium, high", name, entry.Risk)
+		}
+		if entry.Risk == "forbidden" {
+			t.Errorf("action %q has risk 'forbidden' in actions.json; FORBIDDEN is hardcoded and cannot be set in configuration", name)
+		}
+	}
+}
+
+// TestActionsJSONNoForbiddenRisk asserts that no action in actions.json has
+// risk "forbidden". FORBIDDEN actions are hardcoded in the Rust trusted core
+// and cannot be configured.
+func TestActionsJSONNoForbiddenRisk(t *testing.T) {
+	entries, _ := loadActions(t, actionsJSONPath(t))
+
+	for _, e := range entries {
+		if e.Risk == "forbidden" {
+			t.Errorf("action %q has risk 'forbidden' in actions.json; FORBIDDEN is hardcoded and cannot be set in configuration", e.Name)
+		}
+	}
+}
+
+// TestRunbookStepRiskSane asserts that for each runbook, the declared runbook
+// risk is >= the risk of any individual step action (as registered in
+// actions.json). A runbook cannot declare a lower risk than its steps.
+func TestRunbookStepRiskSane(t *testing.T) {
+	root := moduleRoot(t)
+	_, actions := loadActions(t, actionsJSONPath(t))
+
+	riskOrder := map[string]int{
+		"read_only": 0,
+		"low":       1,
+		"medium":    2,
+		"high":      3,
+		"forbidden": 4,
+	}
+
+	runbooksDir := filepath.Join(root, "config", "runbooks")
+	rbs, err := runbooks.LoadDir(runbooksDir)
+	if err != nil {
+		t.Fatalf("load runbooks: %v", err)
+	}
+
+	for _, rb := range rbs {
+		runbookRisk, ok := riskOrder[string(rb.Risk)]
+		if !ok {
+			t.Errorf("runbook %q has unknown risk %q", rb.Name, rb.Risk)
+			continue
+		}
+		for i, step := range rb.Steps {
+			// Steps use "exec:<action>" or similar; look up in actions.json
+			// by trying the step action name directly
+			entry, found := actions[step.Action]
+			if !found {
+				// Step action not in actions.json — skip (it may be a
+				// sub-action not graded individually)
+				continue
+			}
+			stepRisk, ok := riskOrder[entry.Risk]
+			if !ok {
+				t.Errorf("runbook %q step %d: action %q has unknown risk %q", rb.Name, i, step.Action, entry.Risk)
+				continue
+			}
+			if stepRisk > runbookRisk {
+				t.Errorf("runbook %q (risk=%s) step %d action %q (risk=%s) exceeds runbook risk", rb.Name, rb.Risk, i, step.Action, entry.Risk)
+			}
 		}
 	}
 }

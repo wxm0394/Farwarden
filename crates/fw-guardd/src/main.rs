@@ -74,7 +74,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("killswitch store opened at {}", ks_path.display());
 
     // Build the service.
-    let service = GuardService::new(audit, killswitch, args.allowed_uid, args.approval_ttl);
+    let service = GuardService::new(audit, killswitch, args.allowed_uid, args.approval_ttl)
+        .map_err(|e| format!("failed to create policy engine: {e}"))?;
 
     // Prepare the socket.
     if args.socket.exists() {

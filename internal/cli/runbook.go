@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -68,6 +69,11 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 // executor. Authorization is per-runbook, not per-step: the policy engine
 // grades the runbook, not its individual steps. Fail-closed: if guardd is
 // unreachable, the runbook is denied.
+//
+// Exit codes:
+//   0 = ALLOW (runbook executed)
+//   3 = NEEDS_APPROVAL (runbook requires approval, not executed)
+//   4 = DENY (runbook denied)
 func runRunbook(cfg *Config, deviceID, rbName string) error {
 	ctx := context.Background()
 
@@ -111,9 +117,19 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	if err != nil {
 		return fmt.Errorf("runbook %q: guardd unreachable; runbook denied (fail-closed): %w", rb.Name, err)
 	}
-	if dec.GetDecision().GetVerdict() != guardv1.Decision_VERDICT_ALLOW {
-		fmt.Printf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, dec.GetDecision().GetVerdict(), dec.GetDecision().GetReason())
-		return nil
+	verdict := dec.GetDecision().GetVerdict()
+	if verdict != guardv1.Decision_VERDICT_ALLOW {
+		fmt.Printf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, verdict, dec.GetDecision().GetReason())
+		// Exit with appropriate code based on verdict
+		switch verdict {
+		case guardv1.Decision_VERDICT_NEEDS_APPROVAL:
+			os.Exit(3)
+		case guardv1.Decision_VERDICT_DENY:
+			os.Exit(4)
+		default:
+			os.Exit(4)
+		}
+		return nil // unreachable
 	}
 
 	fmt.Printf("runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
