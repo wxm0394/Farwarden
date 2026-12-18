@@ -1,6 +1,8 @@
 package runbooks
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,5 +95,140 @@ func TestFind(t *testing.T) {
 	}
 	if Find(rbs, "c") != nil {
 		t.Fatal("Find(c) != nil")
+	}
+}
+
+// stepRegistry returns the real policy/steps.json registry for tests that need
+// the production data (as opposed to a synthetic one).
+func stepRegistry(t *testing.T) *StepRegistry {
+	t.Helper()
+	reg, err := DefaultStepRegistry()
+	if err != nil {
+		t.Fatalf("DefaultStepRegistry: %v", err)
+	}
+	if _, ok := reg.Risk("exec:rollback"); !ok {
+		t.Fatal("exec:rollback is not registered in policy/steps.json")
+	}
+	return reg
+}
+
+// writeRunbookFile writes a runbook YAML to dir and returns its path.
+func writeRunbookFile(t *testing.T, dir, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, "custom.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatalf("write runbook: %v", err)
+	}
+	return p
+}
+
+// TestLoadDirRejectsUnregisteredStep is the runtime half of the step
+// registry contract: a runbook whose step action is not registered in
+// policy/steps.json must be rejected at load time, not skipped.
+func TestLoadDirRejectsUnregisteredStep(t *testing.T) {
+	dir := t.TempDir()
+	writeRunbookFile(t, dir, `
+name: bad_step
+description: uses an unregistered step
+risk: high
+steps:
+  - action: exec:unknown_step
+`)
+	if _, err := LoadDir(dir); err == nil {
+		t.Fatal("LoadDir accepted a runbook with an unregistered step action")
+	}
+}
+
+// TestLoadDirRejectsStepAboveDeclaredRisk is the runtime half of the step
+// registry contract: a step riskier than the runbook's declared risk must be
+// rejected at load time.
+func TestLoadDirRejectsStepAboveDeclaredRisk(t *testing.T) {
+	dir := t.TempDir()
+	writeRunbookFile(t, dir, `
+name: bad_risk
+description: declares read_only but runs a high step
+risk: read_only
+steps:
+  - action: exec:rollback
+`)
+	if _, err := LoadDir(dir); err == nil {
+		t.Fatal("LoadDir accepted a runbook whose step is riskier than its declared risk")
+	}
+}
+
+// TestLoadDirAcceptsSaneRunbooks verifies that a well-formed runbook still
+// loads once step validation is enforced.
+func TestLoadDirAcceptsSaneRunbooks(t *testing.T) {
+	dir := t.TempDir()
+	writeRunbookFile(t, dir, `
+name: good
+description: sane runbook
+risk: high
+steps:
+  - action: exec:rollback
+    params:
+      release: v1.2.2
+  - action: exec:disk_usage
+    params:
+      path: /var
+`)
+	rbs, err := LoadDir(dir)
+	if err != nil {
+		t.Fatalf("LoadDir: %v", err)
+	}
+	if len(rbs) != 1 || rbs[0].Name != "good" {
+		t.Fatalf("unexpected runbooks: %+v", rbs)
+	}
+}
+
+// TestValidateStepsDirect exercises the registry API without going through
+// LoadDir, so the failure modes are asserted precisely.
+func TestValidateStepsDirect(t *testing.T) {
+	reg := stepRegistry(t)
+
+	// Unregistered step: hard error.
+	if err := reg.ValidateSteps(RiskHigh, []Step{{Action: "exec:nope"}}); err == nil {
+		t.Fatal("ValidateSteps accepted an unregistered step")
+	}
+	// Step riskier than declared: hard error.
+	if err := reg.ValidateSteps(RiskReadOnly, []Step{{Action: "exec:rollback"}}); err == nil {
+		t.Fatal("ValidateSteps accepted a step riskier than the declared risk")
+	}
+	// Registered and within declared risk: ok.
+	if err := reg.ValidateSteps(RiskHigh, []Step{{Action: "exec:rollback"}, {Action: "exec:disk_usage"}}); err != nil {
+		t.Fatalf("ValidateSteps rejected sane steps: %v", err)
+	}
+	if err := reg.ValidateSteps(RiskReadOnly, []Step{{Action: "exec:disk_usage"}}); err != nil {
+		t.Fatalf("ValidateSteps rejected a read_only step in a read_only runbook: %v", err)
+	}
+}
+
+// TestStepRegistryRisks verifies the registry reports the risks declared in
+// policy/steps.json and that authorization actions are not step actions.
+func TestStepRegistryRisks(t *testing.T) {
+	reg := stepRegistry(t)
+	cases := map[string]RiskLevel{
+		"exec:disk_usage":      RiskReadOnly,
+		"exec:service_status":  RiskReadOnly,
+		"exec:tail_logs":       RiskReadOnly,
+		"exec:restart_service": RiskMedium,
+		"exec:deploy_release":  RiskHigh,
+		"exec:rollback":        RiskHigh,
+	}
+	for action, want := range cases {
+		got, ok := reg.Risk(action)
+		if !ok {
+			t.Errorf("step %q is not registered", action)
+			continue
+		}
+		if got != want {
+			t.Errorf("step %q risk = %q, want %q", action, got, want)
+		}
+	}
+	if _, ok := reg.Risk("runbook:disk_usage"); ok {
+		t.Error("runbook:disk_usage must not be a step action")
+	}
+	if _, ok := reg.Risk("exec:unknown"); ok {
+		t.Error("exec:unknown must not be registered")
 	}
 }

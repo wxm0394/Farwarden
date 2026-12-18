@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -12,6 +11,36 @@ import (
 	"github.com/wxm0394/Farwarden/internal/inventory"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
 )
+
+// ExitError carries a process exit code alongside a human-readable message.
+//
+// Commands that need a non-zero, non-generic exit code (for example
+// runbook run, where ALLOW/NEEDS_APPROVAL/DENY map to 0/3/4) return this
+// instead of calling os.Exit themselves. Calling os.Exit inside a command
+// makes the code untestable: the test binary dies instead of reporting a
+// failure. main() extracts the code with errors.As and exits.
+type ExitError struct {
+	Code int
+	Msg  string
+}
+
+// Error implements error so cobra and errors.As can handle it.
+func (e *ExitError) Error() string {
+	return e.Msg
+}
+
+// runbookGuard is the guardd surface that `runbook run` needs.
+type runbookGuard interface {
+	Decide(ctx context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error)
+	Close() error
+}
+
+// runbookGuardDial returns the guardd client for `runbook run`. It is a
+// variable so tests can inject a fake that never touches a socket; production
+// dials for real via connectGuard.
+var runbookGuardDial = func(ctx context.Context, socket string) (runbookGuard, error) {
+	return connectGuard(ctx, socket)
+}
 
 // newRunbookCmd builds the runbook subcommand.
 func newRunbookCmd(cfg *Config) *cobra.Command {
@@ -71,9 +100,10 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 // unreachable, the runbook is denied.
 //
 // Exit codes:
-//   0 = ALLOW (runbook executed)
-//   3 = NEEDS_APPROVAL (runbook requires approval, not executed)
-//   4 = DENY (runbook denied)
+//
+//	0 = ALLOW (runbook executed)
+//	3 = NEEDS_APPROVAL (runbook requires approval, not executed)
+//	4 = DENY (runbook denied)
 func runRunbook(cfg *Config, deviceID, rbName string) error {
 	ctx := context.Background()
 
@@ -97,7 +127,7 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	if err != nil {
 		return err
 	}
-	guard, err := connectGuard(ctx, cfg.SocketPath)
+	guard, err := runbookGuardDial(ctx, cfg.SocketPath)
 	if err != nil {
 		return err
 	}
@@ -120,16 +150,9 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	verdict := dec.GetDecision().GetVerdict()
 	if verdict != guardv1.Decision_VERDICT_ALLOW {
 		fmt.Printf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, verdict, dec.GetDecision().GetReason())
-		// Exit with appropriate code based on verdict
-		switch verdict {
-		case guardv1.Decision_VERDICT_NEEDS_APPROVAL:
-			os.Exit(3)
-		case guardv1.Decision_VERDICT_DENY:
-			os.Exit(4)
-		default:
-			os.Exit(4)
-		}
-		return nil // unreachable
+		// Report the verdict as an ExitError so main() can exit with the
+		// right code. Never os.Exit here: that would kill the test binary.
+		return exitCodeForVerdict(verdict)
 	}
 
 	fmt.Printf("runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
@@ -149,6 +172,23 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 		fmt.Printf("step %d (%s): %s\n", i, step.Action, res.Summary)
 	}
 	return nil
+}
+
+// exitCodeForVerdict maps a guardd verdict to the process exit code used by
+// `farwarden runbook run`. Any verdict other than ALLOW is a failure from
+// the operator's point of view, so unknown verdicts fall back to DENY (4)
+// rather than silently reporting success.
+func exitCodeForVerdict(verdict guardv1.Decision_Verdict) *ExitError {
+	switch verdict {
+	case guardv1.Decision_VERDICT_ALLOW:
+		return nil // ALLOW is not an error: exit 0
+	case guardv1.Decision_VERDICT_NEEDS_APPROVAL:
+		return &ExitError{Code: 3, Msg: verdict.String()}
+	case guardv1.Decision_VERDICT_DENY:
+		return &ExitError{Code: 4, Msg: verdict.String()}
+	default:
+		return &ExitError{Code: 4, Msg: verdict.String()}
+	}
 }
 
 // tierToProto maps an inventory tier to the proto DeviceTier enum.

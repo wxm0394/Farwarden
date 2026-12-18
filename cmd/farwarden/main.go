@@ -22,7 +22,11 @@ func main() {
 		// The root command sets SilenceErrors, so cobra does not print the
 		// error itself. Print it to stderr and exit non-zero so failures are
 		// visible to operators and scripts.
+		//
+		// Commands that need a specific exit code (runbook run: ALLOW=0,
+		// NEEDS_APPROVAL=3, DENY=4) return a *cli.ExitError; cli.ExitCode
+		// extracts the code with errors.As. Any other error exits 1.
 		fmt.Fprintln(os.Stderr, "farwarden:", err)
-		os.Exit(1)
+		os.Exit(cli.ExitCode(err))
 	}
 }

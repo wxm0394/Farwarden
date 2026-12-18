@@ -43,7 +43,18 @@ use thiserror::Error;
 /// is added or its risk changes without updating this file (or vice versa).
 const ACTIONS_JSON: &str = include_str!("../../../policy/actions.json");
 
-/// Internal representation of one entry in actions.json.
+/// The single source of truth for **runbook step** action risk levels,
+/// embedded at compile time.
+///
+/// Runbook steps use the `exec:*` namespace (see `config/runbooks/*.yaml`).
+/// These names are deliberately NOT in `actions.json`: authorization is
+/// per-runbook (`runbook:*`), so a step action must never be decidable on
+/// its own. This file exists so the Go control plane and the Rust trusted
+/// core agree on the risk of every step, and so a runbook cannot declare a
+/// risk lower than the risk of the steps it contains.
+const STEPS_JSON: &str = include_str!("../../../policy/steps.json");
+
+/// Internal representation of one entry in actions.json / steps.json.
 #[derive(Deserialize)]
 struct ActionEntry {
     name: String,
@@ -51,11 +62,27 @@ struct ActionEntry {
     description: String,
 }
 
-/// Build a static lookup map from action name to RiskLevel at compile time.
-/// Returns an error if validation fails (duplicates, forbidden risk in config, empty description, unknown risk).
-fn build_risk_map() -> Result<std::collections::HashMap<&'static str, RiskLevel>, PolicyError> {
-    let entries: Vec<ActionEntry> = serde_json::from_str(ACTIONS_JSON)
-        .map_err(|e| PolicyError::UnknownRiskLevel(e.to_string(), "parse".to_string()))?;
+/// Validate a raw actions.json document and build the action name -> risk
+/// level lookup map.
+///
+/// This is the single validation routine for the action registry. It is
+/// deliberately a pure function over a JSON string so it can be tested
+/// directly with literal JSON documents (see the `validate_actions_*` tests)
+/// instead of only through the compile-time-embedded table.
+///
+/// Validation rules (fail-closed, in order):
+/// - The document must be a JSON array of objects; syntax errors are reported
+///   as [`PolicyError::InvalidJson`], never disguised as an unknown risk level.
+/// - Action names must be unique.
+/// - Descriptions must be non-empty.
+/// - No action may declare the `forbidden` risk: FORBIDDEN is hardcoded in
+///   [`FORBIDDEN_ACTIONS`] and cannot be configured.
+/// - Risk values must be one of `read_only`, `low`, `medium`, `high`.
+pub(crate) fn validate_actions(
+    json: &str,
+) -> Result<std::collections::HashMap<String, RiskLevel>, PolicyError> {
+    let entries: Vec<ActionEntry> =
+        serde_json::from_str(json).map_err(|e| PolicyError::InvalidJson(e.to_string()))?;
     let mut map = std::collections::HashMap::with_capacity(entries.len());
     let mut seen = std::collections::HashSet::new();
     for e in entries {
@@ -78,20 +105,83 @@ fn build_risk_map() -> Result<std::collections::HashMap<&'static str, RiskLevel>
             "high" => RiskLevel::High,
             _ => return Err(PolicyError::UnknownRiskLevel(e.risk, e.name)),
         };
-        // Box::leak gives &'static mut str; coerce to &'static str.
-        let key: &'static str = Box::leak(e.name.into_boxed_str());
-        map.insert(key, risk);
+        map.insert(e.name, risk);
     }
     Ok(map)
 }
 
-/// Static risk level lookup table, built once on first use.
+/// Static risk level lookup table, built once on first use from the
+/// compile-time-embedded [`ACTIONS_JSON`].
 static RISK_MAP: std::sync::OnceLock<
-    Result<std::collections::HashMap<&'static str, RiskLevel>, PolicyError>,
+    Result<std::collections::HashMap<String, RiskLevel>, PolicyError>,
 > = std::sync::OnceLock::new();
 
-fn risk_map() -> Result<&'static std::collections::HashMap<&'static str, RiskLevel>, PolicyError> {
-    RISK_MAP.get_or_init(build_risk_map).as_ref().map_err(Clone::clone)
+fn risk_map() -> Result<&'static std::collections::HashMap<String, RiskLevel>, PolicyError> {
+    RISK_MAP
+        .get_or_init(|| validate_actions(ACTIONS_JSON))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Static runbook step lookup table, built once on first use from the
+/// compile-time-embedded [`STEPS_JSON`].
+static STEP_RISK_MAP: std::sync::OnceLock<
+    Result<std::collections::HashMap<String, RiskLevel>, PolicyError>,
+> = std::sync::OnceLock::new();
+
+fn step_risk_map() -> Result<&'static std::collections::HashMap<String, RiskLevel>, PolicyError> {
+    STEP_RISK_MAP
+        .get_or_init(|| validate_actions(STEPS_JSON))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Get the risk level of a runbook step action (exec:*).
+pub fn step_risk(action: &str) -> Option<RiskLevel> {
+    step_risk_map().ok()?.get(action).copied()
+}
+
+/// Violation when validating runbook steps against the step registry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepViolation {
+    /// Step action is not registered in steps.json.
+    UnregisteredStep(String),
+    /// Step risk is higher than the runbook's declared risk.
+    StepAboveDeclaredRisk {
+        step: String,
+        step_risk: RiskLevel,
+        declared_risk: RiskLevel,
+    },
+}
+
+/// Validate that all steps in a runbook are registered and their risk
+/// does not exceed the runbook's declared risk.
+pub fn validate_runbook_steps(
+    _runbook_name: &str,
+    declared_risk: RiskLevel,
+    steps: &[RunbookStep],
+) -> Result<(), StepViolation> {
+    for step in steps {
+        let Some(step_risk) = step_risk(&step.action) else {
+            return Err(StepViolation::UnregisteredStep(step.action.clone()));
+        };
+        if step_risk > declared_risk {
+            return Err(StepViolation::StepAboveDeclaredRisk {
+                step: step.action.clone(),
+                step_risk,
+                declared_risk,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A single step in a runbook (for validation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunbookStep {
+    pub action: String,
+    pub description: Option<String>,
+    pub params: std::collections::HashMap<String, String>,
 }
 
 /// Risk level of an action.
@@ -199,6 +289,9 @@ pub enum PolicyError {
     /// Unknown risk level in actions.json.
     #[error("unknown risk level '{0}' in actions.json for action '{1}'")]
     UnknownRiskLevel(String, String),
+    /// JSON syntax error in actions.json or steps.json.
+    #[error("invalid JSON in policy file: {0}")]
+    InvalidJson(String),
 }
 
 /// The hardcoded `FORBIDDEN` action list.
@@ -251,10 +344,12 @@ pub struct PolicyEngine {
 impl PolicyEngine {
     /// Create a new policy engine with default (hardcoded) rules.
     /// Validates actions.json at construction time and returns an error if
-    /// validation fails (duplicates, forbidden risk in config, empty description, unknown risk).
+    /// validation fails (duplicates, forbidden risk in config, empty description, unknown risk, invalid JSON).
     pub fn new() -> Result<Self, PolicyError> {
         // Force validation of actions.json by accessing the risk map
         risk_map()?;
+        // Also validate steps.json
+        step_risk_map()?;
         Ok(Self {
             _advisory_overrides: (),
         })
@@ -458,43 +553,155 @@ mod tests {
         });
     }
 
+    // ===== validate_actions tests with literal JSON =====
+
     #[test]
-    fn new_rejects_duplicate_action_names() {
-        // This test would require a modified actions.json, which we can't easily
-        // do at runtime since it's embedded at compile time. The validation is
-        // tested via the build_risk_map function directly in integration tests.
-        // Here we just verify the error type exists.
-        let err = PolicyError::DuplicateActionName("test:action".to_string());
+    fn validate_actions_rejects_duplicate_action_names() {
+        let json = r#"[
+            {"name": "runbook:foo", "risk": "read_only", "description": "first"},
+            {"name": "runbook:foo", "risk": "read_only", "description": "second"}
+        ]"#;
+        let err = validate_actions(json).unwrap_err();
         assert_eq!(
-            err.to_string(),
-            "duplicate action name in actions.json: test:action"
+            err,
+            PolicyError::DuplicateActionName("runbook:foo".to_string())
         );
     }
 
     #[test]
-    fn new_rejects_forbidden_risk_in_config() {
-        let err = PolicyError::ForbiddenRiskInConfig("test:action".to_string());
+    fn validate_actions_rejects_forbidden_risk_in_config() {
+        let json = r#"[
+            {"name": "runbook:foo", "risk": "forbidden", "description": "oops"}
+        ]"#;
+        let err = validate_actions(json).unwrap_err();
         assert_eq!(
-            err.to_string(),
-            "action 'test:action' in actions.json has risk 'forbidden'; FORBIDDEN is hardcoded and cannot be set in configuration"
+            err,
+            PolicyError::ForbiddenRiskInConfig("runbook:foo".to_string())
         );
     }
 
     #[test]
-    fn new_rejects_empty_description() {
-        let err = PolicyError::EmptyDescription("test:action".to_string());
+    fn validate_actions_rejects_empty_description() {
+        let json = r#"[
+            {"name": "runbook:foo", "risk": "read_only", "description": "   "}
+        ]"#;
+        let err = validate_actions(json).unwrap_err();
         assert_eq!(
-            err.to_string(),
-            "action 'test:action' in actions.json has an empty description"
+            err,
+            PolicyError::EmptyDescription("runbook:foo".to_string())
         );
     }
 
     #[test]
-    fn new_rejects_unknown_risk_level() {
-        let err = PolicyError::UnknownRiskLevel("invalid".to_string(), "test:action".to_string());
+    fn validate_actions_rejects_unknown_risk_level() {
+        let json = r#"[
+            {"name": "runbook:foo", "risk": "invalid", "description": "test"}
+        ]"#;
+        let err = validate_actions(json).unwrap_err();
         assert_eq!(
-            err.to_string(),
-            "unknown risk level 'invalid' in actions.json for action 'test:action'"
+            err,
+            PolicyError::UnknownRiskLevel("invalid".to_string(), "runbook:foo".to_string())
         );
+    }
+
+    #[test]
+    fn validate_actions_rejects_invalid_json() {
+        let json = r#"[{"name": "runbook:foo", "risk": "read_only"}]"#; // missing description
+        let err = validate_actions(json).unwrap_err();
+        assert!(matches!(err, PolicyError::InvalidJson(_)));
+    }
+
+    #[test]
+    fn validate_actions_accepts_valid_json() {
+        let json = r#"[
+            {"name": "runbook:foo", "risk": "read_only", "description": "test"},
+            {"name": "runbook:bar", "risk": "high", "description": "deploy"}
+        ]"#;
+        let map = validate_actions(json).unwrap();
+        assert_eq!(map.get("runbook:foo"), Some(&RiskLevel::ReadOnly));
+        assert_eq!(map.get("runbook:bar"), Some(&RiskLevel::High));
+    }
+
+    #[test]
+    fn embedded_actions_json_validates() {
+        // The compile-time embedded actions.json must pass validation.
+        validate_actions(ACTIONS_JSON).unwrap();
+    }
+
+    // ===== Step registry tests =====
+
+    #[test]
+    fn embedded_steps_json_validates() {
+        // The compile-time embedded steps.json must pass validation.
+        validate_actions(STEPS_JSON).unwrap();
+    }
+
+    #[test]
+    fn validate_runbook_steps_rejects_unregistered_step() {
+        let steps = vec![RunbookStep {
+            action: "exec:unknown_step".to_string(),
+            description: None,
+            params: Default::default(),
+        }];
+        let err = validate_runbook_steps("test_runbook", RiskLevel::High, &steps).unwrap_err();
+        assert_eq!(
+            err,
+            StepViolation::UnregisteredStep("exec:unknown_step".to_string())
+        );
+    }
+
+    #[test]
+    fn validate_runbook_steps_rejects_step_above_declared_risk() {
+        // exec:rollback is HIGH, but runbook declares read_only
+        let steps = vec![RunbookStep {
+            action: "exec:rollback".to_string(),
+            description: None,
+            params: Default::default(),
+        }];
+        let err = validate_runbook_steps("test_runbook", RiskLevel::ReadOnly, &steps).unwrap_err();
+        assert_eq!(
+            err,
+            StepViolation::StepAboveDeclaredRisk {
+                step: "exec:rollback".to_string(),
+                step_risk: RiskLevel::High,
+                declared_risk: RiskLevel::ReadOnly,
+            }
+        );
+    }
+
+    #[test]
+    fn validate_runbook_steps_accepts_sane_steps() {
+        // exec:disk_usage is read_only, runbook declares read_only
+        let steps = vec![RunbookStep {
+            action: "exec:disk_usage".to_string(),
+            description: None,
+            params: Default::default(),
+        }];
+        validate_runbook_steps("disk_usage", RiskLevel::ReadOnly, &steps).unwrap();
+
+        // exec:restart_service is medium, runbook declares medium
+        let steps = vec![RunbookStep {
+            action: "exec:restart_service".to_string(),
+            description: None,
+            params: Default::default(),
+        }];
+        validate_runbook_steps("restart_service", RiskLevel::Medium, &steps).unwrap();
+    }
+
+    #[test]
+    fn step_actions_are_never_individually_allowed() {
+        // exec:* actions must never be decidable via PolicyEngine::decide
+        let engine = PolicyEngine::new().unwrap();
+        for tier in [DeviceTier::Tier0, DeviceTier::Tier1, DeviceTier::Tier2] {
+            let d = engine
+                .decide(&actor(), &action("exec:disk_usage"), tier)
+                .unwrap();
+            assert!(
+                matches!(d, Decision::Deny { .. }),
+                "exec:disk_usage on tier {:?} must be denied (not individually authorizable), got {:?}",
+                tier,
+                d
+            );
+        }
     }
 }

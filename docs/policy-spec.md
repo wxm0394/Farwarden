@@ -16,6 +16,13 @@ Rust trusted core at compile time. The Go control plane reads the same file
 drift apart. A build-time contract test fails if a runbook is added or its
 risk changes without updating this file (or vice versa).
 
+Runbook **step** actions (`exec:*`) are graded by a second, separate registry,
+[`policy/steps.json`](../policy/steps.json), embedded and read from the same
+file by both halves. Step actions are deliberately absent from
+`actions.json`: authorization is per-runbook (`runbook:*`), so a step name
+must never be decidable on its own. The step registry exists so a runbook
+cannot declare a risk lower than the risk of the steps it contains.
+
 | Risk Level | Meaning | Examples |
 |------------|---------|----------|
 | `read_only` | No state change; safe to run | `runbook:disk_usage`, `runbook:service_status`, `runbook:tail_logs` |

@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -86,6 +87,20 @@ func connectGuard(ctx context.Context, socket string) (*guardclient.Client, erro
 		return nil, fmt.Errorf("guardd socket path is required (--socket)")
 	}
 	return guardclient.New(ctx, guardclient.Options{Socket: socket})
+}
+
+// ExitCode maps a command error to a process exit code: an *ExitError
+// yields its own code, anything else yields 1, and nil yields 0. This is the
+// single place main() (and tests) translate errors into exit codes.
+func ExitCode(err error) int {
+	var ee *ExitError
+	if errors.As(err, &ee) {
+		return ee.Code
+	}
+	if err != nil {
+		return 1
+	}
+	return 0
 }
 
 // newApprovalManager builds an approval manager with no channels registered.

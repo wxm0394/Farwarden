@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wxm0394/Farwarden/internal/runbooks"
@@ -141,10 +142,20 @@ func TestActionsJSONNoForbiddenRisk(t *testing.T) {
 
 // TestRunbookStepRiskSane asserts that for each runbook, the declared runbook
 // risk is >= the risk of any individual step action (as registered in
-// actions.json). A runbook cannot declare a lower risk than its steps.
+// policy/steps.json). A runbook cannot declare a lower risk than its steps.
+//
+// Unlike the previous version of this test, an unregistered step action is a
+// hard FAILURE, never a skip: a step that is not in the step registry can be
+// executed without any graded risk, which is exactly the hole this test
+// exists to close.
 func TestRunbookStepRiskSane(t *testing.T) {
 	root := moduleRoot(t)
 	_, actions := loadActions(t, actionsJSONPath(t))
+	stepsPath := filepath.Join(root, "policy", "steps.json")
+	reg, err := runbooks.LoadStepRegistry(mustRead(t, stepsPath))
+	if err != nil {
+		t.Fatalf("load step registry: %v", err)
+	}
 
 	riskOrder := map[string]int{
 		"read_only": 0,
@@ -167,24 +178,66 @@ func TestRunbookStepRiskSane(t *testing.T) {
 			continue
 		}
 		for i, step := range rb.Steps {
-			// Steps use "exec:<action>" or similar; look up in actions.json
-			// by trying the step action name directly
-			entry, found := actions[step.Action]
-			if !found {
-				// Step action not in actions.json — skip (it may be a
-				// sub-action not graded individually)
+			// Step actions live in policy/steps.json, not actions.json.
+			// actions.json only grades "runbook:*" authorization actions.
+			stepRisk, registered := reg.Risk(step.Action)
+			if !registered {
+				t.Errorf("runbook %q step %d: action %q is not registered in policy/steps.json", rb.Name, i, step.Action)
 				continue
 			}
-			stepRisk, ok := riskOrder[entry.Risk]
+			if _, isAuthAction := actions[step.Action]; isAuthAction {
+				t.Errorf("runbook %q step %d: action %q must not be an authorization action in policy/actions.json; authorization is per-runbook", rb.Name, i, step.Action)
+			}
+			stepRank, ok := riskOrder[string(stepRisk)]
 			if !ok {
-				t.Errorf("runbook %q step %d: action %q has unknown risk %q", rb.Name, i, step.Action, entry.Risk)
+				t.Errorf("runbook %q step %d: action %q has unknown risk %q", rb.Name, i, step.Action, stepRisk)
 				continue
 			}
-			if stepRisk > runbookRisk {
-				t.Errorf("runbook %q (risk=%s) step %d action %q (risk=%s) exceeds runbook risk", rb.Name, rb.Risk, i, step.Action, entry.Risk)
+			if stepRank > runbookRisk {
+				t.Errorf("runbook %q (risk=%s) step %d action %q (risk=%s) exceeds runbook risk", rb.Name, rb.Risk, i, step.Action, stepRisk)
 			}
 		}
 	}
+}
+
+// TestActionsJSONRunbooksReverseDirection asserts the reverse direction of the
+// contract: every "runbook:*" entry in policy/actions.json must have a
+// corresponding runbook YAML in config/runbooks. An entry without a YAML file
+// means the policy engine would authorize a runbook nobody can actually run
+// (or, worse, that was deleted from disk without updating the policy).
+func TestActionsJSONRunbooksReverseDirection(t *testing.T) {
+	root := moduleRoot(t)
+	entries, _ := loadActions(t, actionsJSONPath(t))
+
+	runbooksDir := filepath.Join(root, "config", "runbooks")
+	rbs, err := runbooks.LoadDir(runbooksDir)
+	if err != nil {
+		t.Fatalf("load runbooks: %v", err)
+	}
+	have := make(map[string]bool, len(rbs))
+	for _, rb := range rbs {
+		have[rb.Name] = true
+	}
+
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name, "runbook:") {
+			continue
+		}
+		name := strings.TrimPrefix(e.Name, "runbook:")
+		if !have[name] {
+			t.Errorf("policy/actions.json entry %q has no corresponding runbook YAML in config/runbooks", e.Name)
+		}
+	}
+}
+
+// mustRead reads a file and fails the test on error.
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return data
 }
 
 // moduleRoot walks up from the working directory to find the directory

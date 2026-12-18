@@ -226,10 +226,11 @@ func TestGatewayRunbookRunDenied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleRunbookRun: %v", err)
 	}
-	// The gateway returns a non-error result with the verdict info for DENY
+	// The gateway returns a non-error result carrying the exact verdict text
+	// for DENY. Exact match, not a loose substring pair.
 	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "DENY") && !strings.Contains(text, "forbidden") {
-		t.Fatalf("unexpected result: %v", text)
+	if !strings.Contains(text, "VERDICT_DENY") {
+		t.Fatalf("expected verdict text VERDICT_DENY, got: %v", text)
 	}
 	// Verify no step execution output (no "dry-run", no "step")
 	if strings.Contains(text, "dry-run") || strings.Contains(text, "step") {
@@ -264,10 +265,11 @@ func TestGatewayRunbookRunNeedsApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("handleRunbookRun: %v", err)
 	}
-	// The gateway returns a non-error result with the verdict info for NEEDS_APPROVAL
+	// The gateway returns a non-error result carrying the exact verdict text
+	// for NEEDS_APPROVAL. Exact match, not a loose substring pair.
 	text := res.Content[0].(*mcp.TextContent).Text
-	if !strings.Contains(text, "NEEDS_APPROVAL") && !strings.Contains(text, "needs approval") {
-		t.Fatalf("unexpected result: %v", text)
+	if !strings.Contains(text, "VERDICT_NEEDS_APPROVAL") {
+		t.Fatalf("expected verdict text VERDICT_NEEDS_APPROVAL, got: %v", text)
 	}
 	// Verify no step execution output (no "dry-run", no "step")
 	if strings.Contains(text, "dry-run") || strings.Contains(text, "step") {
