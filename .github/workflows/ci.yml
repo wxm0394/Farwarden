@@ -13,12 +13,12 @@ jobs:
     name: Proto (buf)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: bufbuild/buf-setup-action@v1
-      - uses: bufbuild/buf-lint-action@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: bufbuild/buf-setup-action@f0475db2e1b1b2e8d121066b59dfb7f7bd6c4dc4 # v1.32.1
+      - uses: bufbuild/buf-lint-action@06f9dd823d873146471cfaaf108a993fe00e5325 # v1.1.1
         with:
           input: proto
-      - uses: bufbuild/buf-breaking-action@v1
+      - uses: bufbuild/buf-breaking-action@c57b3d842a5c3f3b454756ef65305a50a587c5ba # v1.1.4
         with:
           input: proto
           against: "https://github.com/wxm0394/Farwarden.git#branch=main,subdir=proto"
@@ -27,14 +27,14 @@ jobs:
     name: Go (test, lint, vuln)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.4"
       - name: Go test
         run: go test -race ./...
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@55c2c1448f86e01eaae002a5a3a9624417608d84 # v6
         with:
           version: latest
       - name: govulncheck
@@ -46,11 +46,11 @@ jobs:
     name: Rust (test, clippy, deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - name: Cargo test
         run: cargo test --workspace
       - name: Cargo clippy
@@ -58,15 +58,15 @@ jobs:
       - name: Cargo fmt check
         run: cargo fmt --all -- --check
       - name: Cargo deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@2739ab21c6af9681b483ae4fe5f3d56604407b2b # v2
 
   e2e:
     name: E2E smoke test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.4"
       - name: Run smoke test
@@ -74,13 +74,64 @@ jobs:
 
   # Batch 5: build both container images so a missing COPY in a Dockerfile
   # (e.g. policy/ embedded at compile time) is caught in CI instead of at
-  # deploy time.
+  # deploy time. After building, the guardd image is actually started with a
+  # read-only root filesystem as a non-root user, and the audit chain is
+  # verified once, so we know the image not only builds but runs.
   docker:
-    name: Docker (build guardd + gateway)
+    name: Docker (build + run guardd, build gateway)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build guardd image
         run: docker build -f deploy/Dockerfile.guardd -t farwarden/guardd:ci .
       - name: Build gateway image
         run: docker build -f deploy/Dockerfile.gateway -t farwarden/gateway:ci .
+      - name: Build farwarden CLI
+        run: go build -o /tmp/farwarden ./cmd/farwarden
+      - name: Run guardd container (read-only rootfs, non-root) and verify audit chain
+        run: |
+          set -euo pipefail
+          # Run guardd with a read-only root filesystem as the non-root user
+          # (uid 1000). /data (audit.db) is a tmpfs mount so the daemon can
+          # write it despite the read-only rootfs. /run/farwarden is a host
+          # bind mount so the host CLI can reach the Unix socket.
+          SOCKDIR="$(mktemp -d)"
+          chown 1000:1000 "$SOCKDIR"
+          docker run -d --rm \
+            --name guardd-ci \
+            --read-only \
+            --user 1000:1000 \
+            --tmpfs /data:rw,noexec,nosuid,size=8m \
+            -v "$SOCKDIR:/run/farwarden" \
+            farwarden/guardd:ci
+          trap 'docker rm -f guardd-ci >/dev/null 2>&1 || true; rm -rf "$SOCKDIR"' EXIT
+
+          # Wait for the Unix socket to appear (visible on the host via the
+          # bind mount).
+          for i in $(seq 1 50); do
+            if [ -S "$SOCKDIR/guardd.sock" ]; then
+              break
+            fi
+            sleep 0.2
+          done
+          if [ ! -S "$SOCKDIR/guardd.sock" ]; then
+            echo "FAIL: guardd socket did not appear" >&2
+            docker logs guardd-ci >&2 || true
+            exit 1
+          fi
+          echo "    guardd socket ready"
+
+          # Verify the audit chain once. guardd runs as uid 1000 and rejects any
+          # peer whose UID differs (SO_PEERCRED), so run the CLI as uid 1000.
+          VERIFY=$(setpriv --reuid=1000 --regid=1000 --clear-groups \
+            /tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
+          echo "    $VERIFY"
+          if ! echo "$VERIFY" | grep -q "valid=true"; then
+            echo "FAIL: audit chain should verify" >&2
+            exit 1
+          fi
+          if ! echo "$VERIFY" | grep -q "records=1"; then
+            echo "FAIL: expected the guardd_start audit record" >&2
+            exit 1
+          fi
+          echo "    audit chain verified"
