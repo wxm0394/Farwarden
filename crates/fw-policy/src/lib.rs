@@ -110,6 +110,21 @@ pub(crate) fn validate_actions(
     Ok(map)
 }
 
+/// Validate a raw steps.json document and build the step action -> risk
+/// lookup map.
+///
+/// Steps use the same schema as actions.json (name/risk/description) and the
+/// same fail-closed rules: unique names, non-empty descriptions, no
+/// `forbidden` risk, and risk values limited to `read_only`/`low`/`medium`/
+/// `high`. This is a named, parameterized wrapper over [`validate_actions`]
+/// so the step registry is validated by a function that reads as "steps" and
+/// can be tested directly with literal JSON documents.
+pub(crate) fn validate_steps(
+    json: &str,
+) -> Result<std::collections::HashMap<String, RiskLevel>, PolicyError> {
+    validate_actions(json)
+}
+
 /// Static risk level lookup table, built once on first use from the
 /// compile-time-embedded [`ACTIONS_JSON`].
 static RISK_MAP: std::sync::OnceLock<
@@ -131,12 +146,22 @@ static STEP_RISK_MAP: std::sync::OnceLock<
 
 fn step_risk_map() -> Result<&'static std::collections::HashMap<String, RiskLevel>, PolicyError> {
     STEP_RISK_MAP
-        .get_or_init(|| validate_actions(STEPS_JSON))
+        .get_or_init(|| validate_steps(STEPS_JSON))
         .as_ref()
         .map_err(Clone::clone)
 }
 
 /// Get the risk level of a runbook step action (exec:*).
+///
+/// # Status: future API
+///
+/// This function currently has no production callers outside this crate: the
+/// Go control plane validates runbook steps at load time (see
+/// `internal/runbooks`), and the Rust trusted core only validates the
+/// embedded steps.json at construction time. It is retained, and covered by
+/// tests, as the intended Rust-side lookup for when the trusted core takes
+/// over runbook step validation. Do not remove without updating the tests
+/// that pin its contract.
 pub fn step_risk(action: &str) -> Option<RiskLevel> {
     step_risk_map().ok()?.get(action).copied()
 }
@@ -156,6 +181,15 @@ pub enum StepViolation {
 
 /// Validate that all steps in a runbook are registered and their risk
 /// does not exceed the runbook's declared risk.
+///
+/// # Status: future API
+///
+/// Like [`step_risk`], this has no production callers outside this crate yet:
+/// runbook step validation currently lives in the Go control plane
+/// (`internal/runbooks`). It is retained, and covered by tests, as the
+/// intended Rust-side validator for when the trusted core takes over runbook
+/// step validation. Do not remove without updating the tests that pin its
+/// contract.
 pub fn validate_runbook_steps(
     _runbook_name: &str,
     declared_risk: RiskLevel,
@@ -346,10 +380,19 @@ impl PolicyEngine {
     /// Validates actions.json at construction time and returns an error if
     /// validation fails (duplicates, forbidden risk in config, empty description, unknown risk, invalid JSON).
     pub fn new() -> Result<Self, PolicyError> {
+        Self::new_with_steps(STEPS_JSON)
+    }
+
+    /// Create a policy engine, validating the given steps.json document at
+    /// construction time. Production code uses [`PolicyEngine::new`] with the
+    /// compile-time-embedded [`STEPS_JSON`]; this parameterized constructor
+    /// exists so tests can prove that an invalid steps.json is rejected
+    /// without modifying the real policy file.
+    fn new_with_steps(steps_json: &str) -> Result<Self, PolicyError> {
         // Force validation of actions.json by accessing the risk map
         risk_map()?;
-        // Also validate steps.json
-        step_risk_map()?;
+        // Also validate the given steps.json
+        validate_steps(steps_json)?;
         Ok(Self {
             _advisory_overrides: (),
         })
@@ -633,7 +676,34 @@ mod tests {
     #[test]
     fn embedded_steps_json_validates() {
         // The compile-time embedded steps.json must pass validation.
-        validate_actions(STEPS_JSON).unwrap();
+        validate_steps(STEPS_JSON).unwrap();
+    }
+
+    #[test]
+    fn policy_engine_new_rejects_invalid_steps_json() {
+        // PolicyEngine::new() must fail closed when steps.json is invalid.
+        // We exercise the parameterized constructor with a literal document so
+        // the real policy file is never modified. A duplicate step name makes
+        // the step registry ambiguous and must be rejected at construction.
+        let bad = r#"[
+            {"name": "exec:dup", "risk": "read_only", "description": "first"},
+            {"name": "exec:dup", "risk": "high", "description": "second"}
+        ]"#;
+        let err = PolicyEngine::new_with_steps(bad).unwrap_err();
+        assert_eq!(
+            err,
+            PolicyError::DuplicateActionName("exec:dup".to_string())
+        );
+
+        // A step with the forbidden risk must also be rejected at construction.
+        let forbidden = r#"[
+            {"name": "exec:evil", "risk": "forbidden", "description": "oops"}
+        ]"#;
+        let err = PolicyEngine::new_with_steps(forbidden).unwrap_err();
+        assert_eq!(
+            err,
+            PolicyError::ForbiddenRiskInConfig("exec:evil".to_string())
+        );
     }
 
     #[test]

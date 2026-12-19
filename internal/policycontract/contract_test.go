@@ -13,31 +13,8 @@ import (
 	"testing"
 
 	"github.com/wxm0394/Farwarden/internal/runbooks"
+	"github.com/wxm0394/Farwarden/policy"
 )
-
-// actionsJSONPath locates policy/actions.json relative to the repository root.
-// The test runs with its working directory set to the package directory, so we
-// walk up until we find the go.mod that marks the module root.
-func actionsJSONPath(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for i := 0; i < 10; i++ {
-		candidate := filepath.Join(dir, "policy", "actions.json")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	t.Fatal("could not locate policy/actions.json from working directory")
-	return ""
-}
 
 // actionEntry mirrors one entry of policy/actions.json.
 type actionEntry struct {
@@ -46,16 +23,12 @@ type actionEntry struct {
 	Description string `json:"description"`
 }
 
-// loadActions reads and parses policy/actions.json.
+// loadActions parses the embedded policy/actions.json.
 // Returns the entries as a slice (preserving order) and a map for lookup.
-func loadActions(t *testing.T, path string) ([]actionEntry, map[string]actionEntry) {
+func loadActions(t *testing.T) ([]actionEntry, map[string]actionEntry) {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read actions.json: %v", err)
-	}
 	var entries []actionEntry
-	if err := json.Unmarshal(data, &entries); err != nil {
+	if err := json.Unmarshal(policy.ActionsJSON, &entries); err != nil {
 		t.Fatalf("parse actions.json: %v", err)
 	}
 	m := make(map[string]actionEntry, len(entries))
@@ -72,7 +45,7 @@ func loadActions(t *testing.T, path string) ([]actionEntry, map[string]actionEnt
 // the authoritative risk compiled into the trusted core.
 func TestRunbooksMatchActionsJSON(t *testing.T) {
 	root := moduleRoot(t)
-	entries, actions := loadActions(t, actionsJSONPath(t))
+	entries, actions := loadActions(t)
 
 	runbooksDir := filepath.Join(root, "config", "runbooks")
 	rbs, err := runbooks.LoadDir(runbooksDir)
@@ -107,7 +80,7 @@ func TestRunbooksMatchActionsJSON(t *testing.T) {
 // TestActionsJSONValidRiskEnum asserts that every risk value in actions.json
 // is one of the valid enum values.
 func TestActionsJSONValidRiskEnum(t *testing.T) {
-	_, actions := loadActions(t, actionsJSONPath(t))
+	_, actions := loadActions(t)
 
 	validRisks := map[string]bool{
 		"read_only": true,
@@ -131,7 +104,7 @@ func TestActionsJSONValidRiskEnum(t *testing.T) {
 // risk "forbidden". FORBIDDEN actions are hardcoded in the Rust trusted core
 // and cannot be configured.
 func TestActionsJSONNoForbiddenRisk(t *testing.T) {
-	entries, _ := loadActions(t, actionsJSONPath(t))
+	entries, _ := loadActions(t)
 
 	for _, e := range entries {
 		if e.Risk == "forbidden" {
@@ -150,9 +123,8 @@ func TestActionsJSONNoForbiddenRisk(t *testing.T) {
 // exists to close.
 func TestRunbookStepRiskSane(t *testing.T) {
 	root := moduleRoot(t)
-	_, actions := loadActions(t, actionsJSONPath(t))
-	stepsPath := filepath.Join(root, "policy", "steps.json")
-	reg, err := runbooks.LoadStepRegistry(mustRead(t, stepsPath))
+	_, actions := loadActions(t)
+	reg, err := runbooks.LoadStepRegistry(policy.StepsJSON)
 	if err != nil {
 		t.Fatalf("load step registry: %v", err)
 	}
@@ -207,7 +179,7 @@ func TestRunbookStepRiskSane(t *testing.T) {
 // (or, worse, that was deleted from disk without updating the policy).
 func TestActionsJSONRunbooksReverseDirection(t *testing.T) {
 	root := moduleRoot(t)
-	entries, _ := loadActions(t, actionsJSONPath(t))
+	entries, _ := loadActions(t)
 
 	runbooksDir := filepath.Join(root, "config", "runbooks")
 	rbs, err := runbooks.LoadDir(runbooksDir)
@@ -230,18 +202,9 @@ func TestActionsJSONRunbooksReverseDirection(t *testing.T) {
 	}
 }
 
-// mustRead reads a file and fails the test on error.
-func mustRead(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	return data
-}
-
 // moduleRoot walks up from the working directory to find the directory
-// containing go.mod.
+// containing go.mod. It is used only to locate config/runbooks, which is a
+// runtime data directory, not a build-time embedded resource.
 func moduleRoot(t *testing.T) string {
 	t.Helper()
 	dir, err := os.Getwd()

@@ -4,15 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+
+	"github.com/wxm0394/Farwarden/policy"
 )
 
 // StepRegistry maps runbook step action names ("exec:*") to their risk
 // levels. It is the Go half of the single source of truth shared with the
 // Rust trusted core: policy/steps.json is embedded into fw-policy with
-// include_str! and parsed by this package from the same file, so the two
-// halves can never drift apart.
+// include_str! and parsed by this package from the same embedded data, so the
+// two halves can never drift apart.
 //
 // Step actions are deliberately NOT authorizable actions: authorization is
 // per-runbook ("runbook:*"), so a step name must never be decidable on its
@@ -53,34 +53,11 @@ func LoadStepRegistry(data []byte) (*StepRegistry, error) {
 	return reg, nil
 }
 
-// DefaultStepRegistry locates policy/steps.json relative to the module root
-// and loads it. The test/working directory is the package directory, so we
-// walk up until we find the go.mod that marks the module root.
+// DefaultStepRegistry returns a StepRegistry loaded from the embedded
+// policy/steps.json. This never fails at runtime because the data is
+// embedded at build time and validated by tests.
 func DefaultStepRegistry() (*StepRegistry, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, fmt.Errorf("runbooks: getwd: %w", err)
-	}
-	for i := 0; i < 10; i++ {
-		candidate := filepath.Join(dir, "policy", "steps.json")
-		if _, statErr := os.Stat(candidate); statErr == nil {
-			data, err := os.ReadFile(candidate)
-			if err != nil {
-				return nil, fmt.Errorf("runbooks: read %s: %w", candidate, err)
-			}
-			reg, err := LoadStepRegistry(data)
-			if err != nil {
-				return nil, fmt.Errorf("runbooks: %s: %w", candidate, err)
-			}
-			return reg, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return nil, errors.New("runbooks: could not locate policy/steps.json from working directory")
+	return LoadStepRegistry(policy.StepsJSON)
 }
 
 // Risk returns the registered risk of a step action and whether it is
@@ -91,26 +68,6 @@ func (r *StepRegistry) Risk(action string) (RiskLevel, bool) {
 	}
 	risk, ok := r.risks[action]
 	return risk, ok
-}
-
-// ValidateSteps checks that every step action is registered and that no step
-// is riskier than the declared risk. It fails closed: an unregistered step is
-// an error, never a skip.
-func (r *StepRegistry) ValidateSteps(declared RiskLevel, steps []Step) error {
-	if r == nil {
-		return errors.New("runbooks: nil step registry")
-	}
-	for i, s := range steps {
-		risk, ok := r.risks[s.Action]
-		if !ok {
-			return fmt.Errorf("step %d: action %q is not registered in policy/steps.json", i, s.Action)
-		}
-		if rank(risk) > rank(declared) {
-			return fmt.Errorf("step %d: action %q (risk=%s) is riskier than the declared risk %q",
-				i, s.Action, risk, declared)
-		}
-	}
-	return nil
 }
 
 // rank orders risk levels so they can be compared. forbidden ranks highest.

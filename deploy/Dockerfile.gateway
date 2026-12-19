@@ -19,6 +19,9 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY gen/ ./gen/
 COPY proto/ ./proto/
+# policy/ is embedded into the binary via //go:embed (policy/policy.go), so it
+# must be present in the build context.
+COPY policy/ ./policy/
 
 RUN CGO_ENABLED=0 go build -o /out/farwarden ./cmd/farwarden
 
