@@ -131,7 +131,7 @@ func (g *Gateway) handleRunbookGet(_ context.Context, req *mcp.CallToolRequest) 
 func runbookRunTool() *mcp.Tool {
 	return &mcp.Tool{
 		Name:        "runbook_run",
-		Description: "Run a runbook against a device. Every step is evaluated by guardd and executed in dry-run mode.",
+		Description: "Run a runbook against a device. The runbook is authorized as a whole by guardd, then executed in dry-run mode.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"device_id", "runbook"},
@@ -143,9 +143,11 @@ func runbookRunTool() *mcp.Tool {
 	}
 }
 
-// handleRunbookRun implements runbook_run. It evaluates each step with guardd
-// and executes it via the dry-run executor. Fail-closed: if guardd is
-// unreachable, the step is denied.
+// handleRunbookRun implements runbook_run. It authorizes the runbook as a
+// whole against guardd (using the canonical "runbook:<name>" action), then
+// executes each step via the dry-run executor. Authorization is per-runbook,
+// not per-step: the policy engine grades the runbook, not its individual
+// steps. Fail-closed: if guardd is unreachable, the runbook is denied.
 func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args, err := argsMap(req)
 	if err != nil {
@@ -172,28 +174,30 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 	tier := tierToProto(device.Tier)
 	actor := &guardv1.Actor{Id: "mcp-agent", Name: "MCP Agent"}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "runbook %q on %s (tier=%s)\n", rb.Name, device.ID, device.Tier)
-	for i, step := range rb.Steps {
-		// Evaluate the step with guardd. Fail-closed.
-		dec, err := g.guard.Decide(ctx, &guardv1.DecideRequest{
-			Actor:      actor,
-			Action:     &guardv1.Action{Name: step.Action, ParamSummary: summarizeParams(step.Params)},
-			DeviceTier: tier,
-		})
-		if err != nil {
-			g.audit(ctx, "decision", fmt.Sprintf("runbook=%s step=%d action=%s verdict=deny reason=guardd_unreachable", rb.Name, i, step.Action))
-			//nolint:nilerr // toolError returns a protocol error result, not a Go error
-			return toolError(fmt.Sprintf("step %d (%s): guardd unreachable; action denied (fail-closed)", i, step.Action)), nil
-		}
-		verdict := dec.GetDecision().GetVerdict()
-		if verdict != guardv1.Decision_VERDICT_ALLOW {
-			g.audit(ctx, "decision", fmt.Sprintf("runbook=%s step=%d action=%s verdict=%s reason=%s", rb.Name, i, step.Action, verdict, dec.GetDecision().GetReason()))
-			fmt.Fprintf(&b, "step %d (%s): DENIED (%s)\n", i, step.Action, dec.GetDecision().GetReason())
-			continue
-		}
+	// Authorize the runbook as a whole. The action name is the canonical
+	// "runbook:<name>" form that the policy engine grades.
+	runbookAction := "runbook:" + rb.Name
+	dec, err := g.guard.Decide(ctx, &guardv1.DecideRequest{
+		Actor:      actor,
+		Action:     &guardv1.Action{Name: runbookAction, ParamSummary: summarizeParams(nil)},
+		DeviceTier: tier,
+	})
+	if err != nil {
+		g.audit(ctx, "decision", fmt.Sprintf("runbook=%s verdict=deny reason=guardd_unreachable", rb.Name))
+		//nolint:nilerr // toolError returns a protocol error result, not a Go error
+		return toolError(fmt.Sprintf("runbook %q: guardd unreachable; runbook denied (fail-closed)", rb.Name)), nil
+	}
+	verdict := dec.GetDecision().GetVerdict()
+	if verdict != guardv1.Decision_VERDICT_ALLOW {
+		g.audit(ctx, "decision", fmt.Sprintf("runbook=%s verdict=%s reason=%s", rb.Name, verdict, dec.GetDecision().GetReason()))
+		return toolResult(fmt.Sprintf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, verdict, dec.GetDecision().GetReason())), nil
+	}
 
-		// Execute via the dry-run executor.
+	var b strings.Builder
+	fmt.Fprintf(&b, "runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
+	for i, step := range rb.Steps {
+		// Execute via the dry-run executor. Steps are not individually
+		// re-authorized: the runbook-level decision covers them.
 		ex := g.exec.Lookup(step.Action)
 		if ex == nil {
 			fmt.Fprintf(&b, "step %d (%s): no executor registered\n", i, step.Action)

@@ -38,16 +38,17 @@ impl GuardService {
         killswitch: KillswitchStore,
         allowed_uid: u32,
         approval_ttl_seconds: u64,
-    ) -> Self {
-        Self {
-            policy: Arc::new(PolicyEngine::new()),
+    ) -> Result<Self, fw_policy::PolicyError> {
+        let policy = PolicyEngine::new()?;
+        Ok(Self {
+            policy: Arc::new(policy),
             audit: Arc::new(Mutex::new(audit)),
             creds: Arc::new(DummyBroker::new(300)),
             killswitch: Arc::new(Mutex::new(killswitch)),
             approvals: Arc::new(Mutex::new(ApprovalStateMachine::new())),
             allowed_uid,
             approval_ttl_seconds,
-        }
+        })
     }
 
     /// Verify the peer UID of the incoming request's connection.
@@ -83,7 +84,7 @@ impl GuardService {
                 reason,
                 approval_id: String::new(),
                 request_hash: String::new(),
-                effective_risk: RiskLevel::Forbidden as i32,
+                effective_risk: risk_to_proto(RiskLevel::Forbidden),
             },
         }
     }
@@ -312,7 +313,6 @@ impl guard::guard_service_server::GuardService for GuardService {
             Err(e) => {
                 let (index, reason) = match &e {
                     fw_audit::AuditError::ChainBroken { index, reason } => (*index, reason.clone()),
-                    fw_audit::AuditError::EmptyChain => (0, "empty chain".to_string()),
                     other => (0, other.to_string()),
                 };
                 Ok(Response::new(guard::VerifyChainResponse {

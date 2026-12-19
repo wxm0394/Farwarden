@@ -71,3 +71,16 @@ jobs:
           go-version: "1.26.4"
       - name: Run smoke test
         run: bash test/e2e/smoke.sh
+
+  # Batch 5: build both container images so a missing COPY in a Dockerfile
+  # (e.g. policy/ embedded at compile time) is caught in CI instead of at
+  # deploy time.
+  docker:
+    name: Docker (build guardd + gateway)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build guardd image
+        run: docker build -f deploy/Dockerfile.guardd -t farwarden/guardd:ci .
+      - name: Build gateway image
+        run: docker build -f deploy/Dockerfile.gateway -t farwarden/gateway:ci .

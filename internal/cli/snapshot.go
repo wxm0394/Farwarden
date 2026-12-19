@@ -8,7 +8,7 @@ import (
 )
 
 // newSnapshotCmd builds the snapshot subcommand.
-func newSnapshotCmd(cfg Config) *cobra.Command {
+func newSnapshotCmd(cfg *Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "snapshot",
 		Short: "Capture and inspect inventory snapshots",

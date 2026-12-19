@@ -5,6 +5,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -27,7 +28,9 @@ type Config struct {
 }
 
 // NewRootCmd builds the root command with all subcommands.
-func NewRootCmd(cfg Config) *cobra.Command {
+// The Config is passed by pointer so that persistent flags bind to the
+// same struct instance shared by all subcommands.
+func NewRootCmd(cfg *Config) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "farwarden",
 		Short: "Farwarden remote device management agent system",
@@ -51,6 +54,7 @@ entrypoint for operators.`,
 		newAuditCmd(cfg),
 		newKillswitchCmd(cfg),
 		newGatewayCmd(cfg),
+		newPolicyCmd(cfg),
 	)
 
 	return root
@@ -83,6 +87,20 @@ func connectGuard(ctx context.Context, socket string) (*guardclient.Client, erro
 		return nil, fmt.Errorf("guardd socket path is required (--socket)")
 	}
 	return guardclient.New(ctx, guardclient.Options{Socket: socket})
+}
+
+// ExitCode maps a command error to a process exit code: an *ExitError
+// yields its own code, anything else yields 1, and nil yields 0. This is the
+// single place main() (and tests) translate errors into exit codes.
+func ExitCode(err error) int {
+	var ee *ExitError
+	if errors.As(err, &ee) {
+		return ee.Code
+	}
+	if err != nil {
+		return 1
+	}
+	return 0
 }
 
 // newApprovalManager builds an approval manager with no channels registered.
