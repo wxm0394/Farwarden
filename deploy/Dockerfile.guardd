@@ -13,6 +13,10 @@ WORKDIR /build
 # Copy manifests first to leverage layer caching.
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ ./crates/
+# policy/ is embedded into fw-policy at compile time via
+# include_str!("../../../policy/*.json"), so it must be present in the build
+# context.
+COPY policy/ ./policy/
 COPY proto/ ./proto/
 
 # Build the guardd binary.
