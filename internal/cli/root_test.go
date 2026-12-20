@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// writeRunbook writes a minimal valid runbook to dir and returns its path.
-func writeRunbook(t *testing.T, dir, name, risk string) string {
+// writeRunbook writes a minimal valid runbook to dir .
+func writeRunbook(t *testing.T, dir, name, risk string) {
 	t.Helper()
 	content := "name: " + name + "\n" +
 		"description: test runbook\n" +
@@ -22,7 +22,6 @@ func writeRunbook(t *testing.T, dir, name, risk string) string {
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatalf("write runbook: %v", err)
 	}
-	return p
 }
 
 // writeInventory writes a minimal inventory file.
@@ -37,7 +36,6 @@ func writeInventory(t *testing.T, dir string) string {
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatalf("write inventory: %v", err)
 	}
-	return p
 }
 
 // runCmd executes a root command with the given args and returns stdout.

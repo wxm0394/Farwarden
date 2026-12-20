@@ -112,14 +112,13 @@ func stepRegistry(t *testing.T) *StepRegistry {
 	return reg
 }
 
-// writeRunbookFile writes a runbook YAML to dir and returns its path.
-func writeRunbookFile(t *testing.T, dir, content string) string {
+// writeRunbookFile writes a runbook YAML to dir .
+func writeRunbookFile(t *testing.T, dir, content string) {
 	t.Helper()
 	p := filepath.Join(dir, "custom.yaml")
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatalf("write runbook: %v", err)
 	}
-	return p
 }
 
 // TestLoadDirRejectsUnregisteredStep is the runtime half of the step
