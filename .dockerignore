@@ -3,7 +3,7 @@
 # policy/, proto/, go.mod, go.sum, cmd/, internal/, gen/) to build.
 
 # --- Build artifacts ---
-target/
+**/target/
 bin/
 dist/
 *.exe
@@ -19,7 +19,7 @@ dist/
 # --- Secrets & credentials ---
 **/.env
 **/.env.*
-!.**/.env.example
+!**/.env.example
 **/*.pem
 **/*.key
 **/*.p12
@@ -37,8 +37,8 @@ config/*.local.yml
 **/*.db
 **/*.db-wal
 **/*.db-shm
-**/audit
-**/guardd-data/
+audit/**
+guardd-data/**
 
 # --- Stray root binary (built locally, not part of the source tree) ---
 /farwarden
