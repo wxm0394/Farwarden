@@ -5,6 +5,7 @@ go 1.26.4
 toolchain go1.26.12
 
 require (
+	github.com/moby/patternmatcher v0.6.1
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/spf13/cobra v1.10.2
 	google.golang.org/grpc v1.86.0

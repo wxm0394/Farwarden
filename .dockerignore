@@ -1,0 +1,57 @@
+# Keep the Docker build context small and free of secrets and build artifacts.
+# The Dockerfiles only need the source tree (Cargo.toml, Cargo.lock, crates/,
+# policy/, proto/, go.mod, go.sum, cmd/, internal/, gen/) to build.
+
+# --- Build artifacts ---
+target/
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+**/target/
+
+# --- VCS ---
+.git/
+.gitignore
+.gitattributes
+
+# --- Secrets & credentials ---
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+
+# --- Local config ---
+**/*.local.yaml
+**/*.local.yml
+config/*.local.yaml
+config/*.local.yml
+
+# --- Audit database (guardd-owned) ---
+**/*.db
+**/*.db-wal
+**/*.db-shm
+audit/**
+guardd-data/**
+
+# --- Stray root binary (built locally, not part of the source tree) ---
+/farwarden
+
+# --- Editor / OS ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Local tooling ---
+.golangci-cache/
