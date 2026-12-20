@@ -5,6 +5,7 @@
 package dockerignore
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 // of the Go test working directory.
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	cmd := exec.CommandContext(context.Background(), "git", "rev-parse", "--show-toplevel")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("git rev-parse failed: %v", err)
@@ -50,7 +51,7 @@ func loadPatterns(t *testing.T) []string {
 func gitTrackedFiles(t *testing.T) []string {
 	t.Helper()
 	root := repoRoot(t)
-	cmd := exec.Command("git", "ls-files")
+	cmd := exec.CommandContext(context.Background(), "git", "ls-files")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
