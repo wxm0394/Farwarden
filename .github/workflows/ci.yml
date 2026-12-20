@@ -33,7 +33,7 @@ jobs:
       - name: Go test
         run: go test -race ./...
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v10
+        uses: golangci/golangci-lint-action@v10.0.0
         with:
           version: v2.16
       - name: govulncheck
