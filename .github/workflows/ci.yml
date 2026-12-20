@@ -14,14 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: bufbuild/buf-setup-action@f0475db2e1b1b2e8d121066b59dfb7f7bd6c4dc4 # v1.32.1
-      - uses: bufbuild/buf-lint-action@06f9dd823d873146471cfaaf108a993fe00e5325 # v1.1.1
+      - uses: bufbuild/buf-setup-action@a47c93e0b1648d5651a065437926377d060baa99 # v1.50.0
         with:
-          input: proto
-      - uses: bufbuild/buf-breaking-action@c57b3d842a5c3f3b454756ef65305a50a587c5ba # v1.1.4
-        with:
-          input: proto
-          against: "https://github.com/wxm0394/Farwarden.git#branch=main,subdir=proto"
+          version: 1.76.0
+      - name: buf lint
+        run: buf lint
+      - name: buf breaking
+        run: buf breaking --against "https://github.com/wxm0394/Farwarden.git#branch=main"
 
   go:
     name: Go (test, lint, vuln)
@@ -34,9 +33,9 @@ jobs:
       - name: Go test
         run: go test -race ./...
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@55c2c1448f86e01eaae002a5a3a9624417608d84 # v6
+        uses: golangci/golangci-lint-action@v10
         with:
-          version: latest
+          version: v2.16
       - name: govulncheck
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
