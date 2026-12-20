@@ -51,17 +51,28 @@ struct Args {
     log_level: String,
 }
 
+/// Build a tracing `EnvFilter` from an optional env value and a CLI level.
+/// Pure function: does not read the global environment or initialize tracing.
+/// Falls back to "info" when neither input produces a valid filter, so an
+/// invalid env var or CLI flag never panics.
+fn build_filter(env_value: Option<&str>, level: &str) -> tracing_subscriber::EnvFilter {
+    if let Some(env) = env_value {
+        if let Ok(f) = tracing_subscriber::EnvFilter::try_new(env) {
+            return f;
+        }
+    }
+    if let Ok(f) = level.parse::<tracing_subscriber::EnvFilter>() {
+        return f;
+    }
+    tracing_subscriber::EnvFilter::new("info")
+}
+
 /// Initialize tracing with the given log level. Falls back to "info" when
 /// neither RUST_LOG nor the --log-level argument produce a valid filter,
 /// so an invalid env var or CLI flag never panics.
 fn init_logging(level: &str) {
-    let filter = match tracing_subscriber::EnvFilter::try_from_default_env() {
-        Ok(f) => f,
-        Err(_) => match level.parse::<tracing_subscriber::EnvFilter>() {
-            Ok(f) => f,
-            Err(_) => tracing_subscriber::EnvFilter::new("info"),
-        },
-    };
+    let env_value = std::env::var("RUST_LOG").ok();
+    let filter = build_filter(env_value.as_deref(), level);
     // try_init (not init) so repeated calls in tests don't panic.
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
@@ -202,6 +213,75 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    // Serializes all tests that read or write process environment variables.
+    // Rust 2024 makes std::env::set_var/remove_var unsafe in multi-threaded
+    // contexts, so every env-mutating test must hold this lock.
+    static TEST_ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+    /// RAII guard that snapshots an env var on creation and restores it on
+    /// drop, so tests never leak their env changes into other tests.
+    struct EnvVarGuard {
+        key: &'static str,
+        original: Option<String>,
+    }
+
+    impl EnvVarGuard {
+        fn new(key: &'static str) -> Self {
+            let original = std::env::var(key).ok();
+            std::env::set_var(key, "");
+            Self { key, original }
+        }
+
+        fn set(&self, value: &str) {
+            std::env::set_var(self.key, value);
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.original {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    // --- build_filter pure function tests ---
+    //
+    // These assert on the filter's rendered string (EnvFilter::to_string) so
+    // they verify the actual fallback behaviour, not just that no panic occurs.
+
+    #[test]
+    fn build_filter_both_valid() {
+        // env="debug" takes priority over level="info".
+        let filter = build_filter(Some("debug"), "info");
+        assert_eq!(filter.to_string(), "debug");
+    }
+
+    #[test]
+    fn build_filter_env_invalid() {
+        // env invalid, fall back to level="debug".
+        let filter = build_filter(Some("==="), "debug");
+        assert_eq!(filter.to_string(), "debug");
+    }
+
+    #[test]
+    fn build_filter_level_invalid() {
+        // level invalid, fall back to env="debug".
+        let filter = build_filter(Some("debug"), "###");
+        assert_eq!(filter.to_string(), "debug");
+    }
+
+    #[test]
+    fn build_filter_both_invalid() {
+        // both invalid, fall back to "info".
+        let filter = build_filter(Some("==="), "###");
+        assert_eq!(filter.to_string(), "info");
+    }
+
+    // --- clap env var tests (serialized via TEST_ENV_MUTEX) ---
 
     // Verifies that the clap args read their values from the GUARDD_* / RUST_LOG
     // environment variables, so the Dockerfile and docker-compose env settings
@@ -209,35 +289,45 @@ mod tests {
     // flags, and asserts the parsed value matches.
     #[test]
     fn env_vars_are_read_for_socket() {
-        std::env::set_var("GUARDD_SOCKET", "/tmp/env-test/guardd.sock");
+        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let g = EnvVarGuard::new("GUARDD_SOCKET");
+        g.set("/tmp/env-test/guardd.sock");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
         assert_eq!(args.socket, PathBuf::from("/tmp/env-test/guardd.sock"));
     }
 
     #[test]
     fn env_vars_are_read_for_data_dir() {
-        std::env::set_var("GUARDD_DATA_DIR", "/tmp/env-test/data");
+        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let g = EnvVarGuard::new("GUARDD_DATA_DIR");
+        g.set("/tmp/env-test/data");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
         assert_eq!(args.data_dir, PathBuf::from("/tmp/env-test/data"));
     }
 
     #[test]
     fn env_vars_are_read_for_allowed_uid() {
-        std::env::set_var("GUARDD_ALLOWED_UID", "4242");
+        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let g = EnvVarGuard::new("GUARDD_ALLOWED_UID");
+        g.set("4242");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
         assert_eq!(args.allowed_uid, 4242);
     }
 
     #[test]
     fn env_vars_are_read_for_approval_ttl() {
-        std::env::set_var("GUARDD_APPROVAL_TTL", "900");
+        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let g = EnvVarGuard::new("GUARDD_APPROVAL_TTL");
+        g.set("900");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
         assert_eq!(args.approval_ttl, 900);
     }
 
     #[test]
     fn env_vars_are_read_for_log_level() {
-        std::env::set_var("RUST_LOG", "debug");
+        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let g = EnvVarGuard::new("RUST_LOG");
+        g.set("debug");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
         assert_eq!(args.log_level, "debug");
     }
@@ -245,7 +335,9 @@ mod tests {
     // CLI flags take precedence over environment variables.
     #[test]
     fn cli_flag_overrides_env() {
-        std::env::set_var("GUARDD_SOCKET", "/tmp/env-test/guardd.sock");
+        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let g = EnvVarGuard::new("GUARDD_SOCKET");
+        g.set("/tmp/env-test/guardd.sock");
         let args =
             Args::try_parse_from(["farwarden-guardd", "--socket", "/tmp/cli-test/guardd.sock"])
                 .unwrap();
