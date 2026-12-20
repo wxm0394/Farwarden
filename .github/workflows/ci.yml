@@ -82,6 +82,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
       - name: Build guardd image
         run: docker build -f deploy/Dockerfile.guardd -t farwarden/guardd:ci .
       - name: Build gateway image
@@ -91,17 +94,18 @@ jobs:
       - name: Run guardd container (read-only rootfs, non-root) and verify audit chain
         run: |
           set -euo pipefail
-          # Run guardd with a read-only root filesystem as the non-root user
-          # (uid 1000). /data (audit.db) is a tmpfs mount so the daemon can
-          # write it despite the read-only rootfs. /run/farwarden is a host
-          # bind mount so the host CLI can reach the Unix socket.
+          # GitHub runner user is uid 1001 (not root). Use the runner's own
+          # uid/gid so guardd's SO_PEERCRED check accepts the CLI connection.
+          # No chown needed: mktemp -d creates a 0700 dir owned by the runner.
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
           SOCKDIR="$(mktemp -d)"
-          chown 1000:1000 "$SOCKDIR"
           docker run -d --rm \
             --name guardd-ci \
             --read-only \
-            --user 1000:1000 \
-            --tmpfs /data:rw,noexec,nosuid,size=8m \
+            --user "$RUNNER_UID:$RUNNER_GID" \
+            -e GUARDD_ALLOWED_UID="$RUNNER_UID" \
+            --tmpfs /data:rw,noexec,nosuid,size=8m,mode=1777 \
             -v "$SOCKDIR:/run/farwarden" \
             farwarden/guardd:ci
           trap 'docker rm -f guardd-ci >/dev/null 2>&1 || true; rm -rf "$SOCKDIR"' EXIT
@@ -121,10 +125,10 @@ jobs:
           fi
           echo "    guardd socket ready"
 
-          # Verify the audit chain once. guardd runs as uid 1000 and rejects any
-          # peer whose UID differs (SO_PEERCRED), so run the CLI as uid 1000.
-          VERIFY=$(setpriv --reuid=1000 --regid=1000 --clear-groups \
-            /tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
+          # Verify the audit chain once. guardd runs as $RUNNER_UID and
+          # rejects any peer whose UID differs (SO_PEERCRED), so the CLI
+          # (also running as $RUNNER_UID) is accepted.
+          VERIFY=$(/tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
           echo "    $VERIFY"
           if ! echo "$VERIFY" | grep -q "valid=true"; then
             echo "FAIL: audit chain should verify" >&2

@@ -17,28 +17,28 @@ dist/
 .gitattributes
 
 # --- Secrets & credentials ---
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-*.p12
-*.pfx
-*.jks
-*.keystore
+**/.env
+**/.env.*
+!.**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
 
 # --- Local config ---
-*.local.yaml
-*.local.yml
+**/*.local.yaml
+**/*.local.yml
 config/*.local.yaml
 config/*.local.yml
 
 # --- Audit database (guardd-owned) ---
-*.db
-*.db-wal
-*.db-shm
-audit/
-guardd-data/
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/audit
+**/guardd-data/
 
 # --- Stray root binary (built locally, not part of the source tree) ---
 /farwarden

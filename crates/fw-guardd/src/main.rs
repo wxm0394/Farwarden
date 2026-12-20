@@ -51,14 +51,27 @@ struct Args {
     log_level: String,
 }
 
+/// Initialize tracing with the given log level. Falls back to "info" when
+/// neither RUST_LOG nor the --log-level argument produce a valid filter,
+/// so an invalid env var or CLI flag never panics.
+fn init_logging(level: &str) {
+    let filter = match tracing_subscriber::EnvFilter::try_from_default_env() {
+        Ok(f) => f,
+        Err(_) => match level.parse::<tracing_subscriber::EnvFilter>() {
+            Ok(f) => f,
+            Err(_) => tracing_subscriber::EnvFilter::new("info"),
+        },
+    };
+    // try_init (not init) so repeated calls in tests don't panic.
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
     // Initialize tracing.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| args.log_level.parse().unwrap());
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    init_logging(&args.log_level);
 
     // Ensure data directory exists.
     std::fs::create_dir_all(&args.data_dir).map_err(|e| {
