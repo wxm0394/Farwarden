@@ -9,7 +9,7 @@ import (
 )
 
 // newKillswitchCmd builds the killswitch subcommand.
-func newKillswitchCmd(cfg Config) *cobra.Command {
+func newKillswitchCmd(cfg *Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "killswitch",
 		Short: "Inspect and control the guardd killswitch",

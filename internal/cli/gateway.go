@@ -11,7 +11,7 @@ import (
 
 // newGatewayCmd builds the gateway subcommand. It runs the MCP server over
 // stdio, which is how an MCP client (LLM agent) connects to Farwarden.
-func newGatewayCmd(cfg Config) *cobra.Command {
+func newGatewayCmd(cfg *Config) *cobra.Command {
 	return &cobra.Command{
 		Use:   "gateway",
 		Short: "Run the MCP gateway server over stdio",
@@ -22,7 +22,7 @@ func newGatewayCmd(cfg Config) *cobra.Command {
 }
 
 // runGateway wires the gateway and serves it over stdio.
-func runGateway(cfg Config) error {
+func runGateway(cfg *Config) error {
 	ctx := context.Background()
 	log := logger(cfg.LogLevel)
 

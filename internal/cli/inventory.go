@@ -8,7 +8,7 @@ import (
 )
 
 // newInventoryCmd builds the inventory subcommand.
-func newInventoryCmd(cfg Config) *cobra.Command {
+func newInventoryCmd(cfg *Config) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "inventory",
 		Short: "Inspect the device inventory",

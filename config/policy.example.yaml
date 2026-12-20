@@ -5,8 +5,10 @@
 # (crates/fw-policy) and CANNOT be overridden by this file. This file only
 # configures the tier-based approval thresholds for non-forbidden actions.
 #
-# The authoritative risk for every action is re-derived by guardd from its own
-# policy; the declared_risk in a request is advisory only.
+# The authoritative risk for every action is re-derived by guardd from
+# policy/actions.json (embedded into the trusted core at compile time); the
+# declared_risk in a request is advisory only. The Go control plane reads the
+# same file, so the two halves of the system can never drift apart.
 
 # Approval thresholds per device tier.
 # An action whose risk is at or above the threshold requires approval.

@@ -23,7 +23,7 @@ build-rust:
 	@echo "=== Building Rust binaries ==="
 	cargo build --workspace --release
 	mkdir -p bin
-	cp target/release/farwarden-guardd bin/ 2>/dev/null || true
+	cp target/release/farwarden-guardd bin/
 
 # --- Lint ---
 lint: lint-go lint-rust

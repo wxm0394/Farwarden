@@ -28,7 +28,7 @@ RuntimeDirectoryMode=0700
 StateDirectory=farwarden
 StateDirectoryMode=0700
 
-ExecStart=/usr/local/bin/fw-guardd \
+ExecStart=/usr/local/bin/farwarden-guardd \
     --socket /run/farwarden/guardd.sock \
     --data-dir /var/lib/farwarden \
     --allowed-uid 1000 \

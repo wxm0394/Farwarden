@@ -60,6 +60,12 @@ var (
 
 // LoadDir loads and validates every *.yaml / *.yml runbook in a directory.
 // Files are processed in sorted order for determinism.
+//
+// In addition to format validation, every runbook's steps are checked
+// against the step registry (policy/steps.json): an unregistered step, or a
+// step riskier than the runbook's declared risk, is rejected at load time.
+// This is the shared runtime entry point used by both the CLI and the
+// gateway, so a bad runbook can never reach execution.
 func LoadDir(dir string) ([]*Runbook, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -77,10 +83,15 @@ func LoadDir(dir string) ([]*Runbook, error) {
 	}
 	sort.Strings(paths)
 
+	reg, err := DefaultStepRegistry()
+	if err != nil {
+		return nil, err
+	}
+
 	var out []*Runbook
 	seen := make(map[string]string, len(paths))
 	for _, p := range paths {
-		rb, err := LoadFile(p)
+		rb, err := loadFile(p, reg)
 		if err != nil {
 			return nil, err
 		}
@@ -93,14 +104,27 @@ func LoadDir(dir string) ([]*Runbook, error) {
 	return out, nil
 }
 
-// LoadFile reads and validates a single runbook file.
+// LoadFile reads and validates a single runbook file, including its steps
+// against the step registry.
 func LoadFile(path string) (*Runbook, error) {
+	reg, err := DefaultStepRegistry()
+	if err != nil {
+		return nil, err
+	}
+	return loadFile(path, reg)
+}
+
+// loadFile reads, parses and validates one runbook against a registry.
+func loadFile(path string, reg *StepRegistry) (*Runbook, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("runbooks: read %s: %w", path, err)
 	}
 	rb, err := Parse(data)
 	if err != nil {
+		return nil, fmt.Errorf("runbooks: %s: %w", path, err)
+	}
+	if err := rb.ValidateSteps(reg); err != nil {
 		return nil, fmt.Errorf("runbooks: %s: %w", path, err)
 	}
 	return rb, nil
@@ -140,6 +164,29 @@ func (rb *Runbook) Validate() error {
 	for i := range rb.Steps {
 		if err := rb.Steps[i].Validate(); err != nil {
 			return fmt.Errorf("step %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// ValidateSteps checks the runbook's steps against the step registry: every
+// step action must be registered in policy/steps.json, and no step may be
+// riskier than the runbook's declared risk. Fails closed.
+func (rb *Runbook) ValidateSteps(reg *StepRegistry) error {
+	if rb == nil {
+		return errors.New("nil runbook")
+	}
+	if reg == nil {
+		return errors.New("runbooks: nil step registry")
+	}
+	for i, s := range rb.Steps {
+		risk, ok := reg.Risk(s.Action)
+		if !ok {
+			return fmt.Errorf("step %d: action %q is not registered in policy/steps.json", i, s.Action)
+		}
+		if rank(risk) > rank(rb.Risk) {
+			return fmt.Errorf("step %d: action %q (risk=%s) is riskier than runbook %q (risk=%s)",
+				i, s.Action, risk, rb.Name, rb.Risk)
 		}
 	}
 	return nil

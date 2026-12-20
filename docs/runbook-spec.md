@@ -69,6 +69,14 @@ runbook can never silently produce a bad action. Validation checks:
 - Each action matches the `namespace:verb` regex.
 - Each param key is non-empty.
 - Each param value has no control characters.
+- **Each step action is registered in `policy/steps.json`.** An unregistered
+  step is a hard error, never a skip: a step with no graded risk could be
+  executed without any policy covering it.
+- **No step may be riskier than the runbook that declares it.** A `read_only`
+  runbook cannot contain an `exec:rollback` (high) step.
+
+Both checks run at load time, in the shared loader used by the CLI and the
+gateway, so a violating runbook can never reach execution.
 
 ## Example
 
