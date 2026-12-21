@@ -289,7 +289,7 @@ mod tests {
     // flags, and asserts the parsed value matches.
     #[test]
     fn env_vars_are_read_for_socket() {
-        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_SOCKET");
         g.set("/tmp/env-test/guardd.sock");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn env_vars_are_read_for_data_dir() {
-        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_DATA_DIR");
         g.set("/tmp/env-test/data");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn env_vars_are_read_for_allowed_uid() {
-        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_ALLOWED_UID");
         g.set("4242");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn env_vars_are_read_for_approval_ttl() {
-        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_APPROVAL_TTL");
         g.set("900");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn env_vars_are_read_for_log_level() {
-        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("RUST_LOG");
         g.set("debug");
         let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
@@ -335,7 +335,7 @@ mod tests {
     // CLI flags take precedence over environment variables.
     #[test]
     fn cli_flag_overrides_env() {
-        let _guard = TEST_ENV_MUTEX.lock().unwrap();
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_SOCKET");
         g.set("/tmp/env-test/guardd.sock");
         let args =
