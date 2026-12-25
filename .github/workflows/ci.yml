@@ -92,6 +92,7 @@ jobs:
         run: |
           python -m grpc_tools.protoc -I proto \
             --python_out=test/attack --grpc_python_out=test/attack \
+            proto/farwarden/guard/v1/guard.proto \
             proto/farwarden/guard/v2/guard.proto
       - name: Build guardd
         run: cargo build --release -p fw-guardd

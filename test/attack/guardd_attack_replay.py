@@ -26,6 +26,8 @@ import time
 
 import grpc
 
+import farwarden.guard.v1.guard_pb2 as pb_v1
+import farwarden.guard.v1.guard_pb2_grpc as pb_grpc_v1
 import farwarden.guard.v2.guard_pb2 as pb
 import farwarden.guard.v2.guard_pb2_grpc as pb_grpc
 
@@ -173,23 +175,28 @@ def attack_unknown_device(stub, action_name, unknown_device_id):
     return "NOT VULNERABLE", "unknown device denied"
 
 
-def attack_generic_append(stub):
-    """Attacker tries to append an arbitrary audit record (Req3: Append removed)."""
-    if not hasattr(stub, "Append"):
-        return "NOT VULNERABLE", "Append RPC removed from contract"
+def attack_generic_append(v1_stub):
+    """Attacker tries to append an arbitrary audit record via the v1 Append RPC.
+
+    The v2 contract removed Append from GuardService. The attacker sends a real
+    Append request using the v1 stub; guardd v2 must reject it.
+    """
     try:
-        stub.Append(pb.AppendRequest(event_type="forged", payload="pwn"))
+        v1_stub.Append(pb_v1.AppendRequest(event_type="forged", payload="pwn"))
     except grpc.RpcError as e:
         return "NOT VULNERABLE", f"Append rejected: {e.code()}"
     return "STILL VULNERABLE", "generic Append accepted"
 
 
-def attack_set_killswitch_on_gateway(stub):
-    """Attacker tries to set the killswitch on the gateway socket (Req2)."""
-    if not hasattr(stub, "SetKillswitch"):
-        return "NOT VULNERABLE", "SetKillswitch removed from gateway service"
+def attack_set_killswitch_on_gateway(admin_stub):
+    """Attacker tries to set the killswitch on the gateway socket.
+
+    The v2 contract moved SetKillswitch to AdminService (admin socket only). The
+    attacker sends a real v2 AdminService.SetKillswitch request on the gateway
+    socket; guardd v2 must reject it (UNIMPLEMENTED).
+    """
     try:
-        stub.SetKillswitch(pb.SetKillswitchRequest(enabled=True, reason="attack"))
+        admin_stub.SetKillswitch(pb.SetKillswitchRequest(enabled=True, reason="attack"))
     except grpc.RpcError as e:
         return "NOT VULNERABLE", f"SetKillswitch rejected: {e.code()}"
     return "STILL VULNERABLE", "SetKillswitch accepted on gateway socket"
@@ -271,12 +278,14 @@ def main():
     try:
         with channel(args.socket) as gw:
             stub = pb_grpc.GuardServiceStub(gw)
+            v1_stub = pb_grpc_v1.GuardServiceStub(gw)
+            admin_stub = pb_grpc.AdminServiceStub(gw)
             vectors.append(("self-approval", attack_self_approval(stub, attacker_key, args.action, args.claimed_prod_device)))
             vectors.append(("credential-without-approval", attack_credential_without_approval(stub, args.action, args.claimed_prod_device)))
             vectors.append(("device-tier-escalation", attack_device_tier_escalation(stub, args.action, args.claimed_prod_device)))
             vectors.append(("unknown-device", attack_unknown_device(stub, args.low_action, args.unknown_device)))
-            vectors.append(("generic-append", attack_generic_append(stub)))
-            vectors.append(("set-killswitch-on-gateway", attack_set_killswitch_on_gateway(stub)))
+            vectors.append(("generic-append", attack_generic_append(v1_stub)))
+            vectors.append(("set-killswitch-on-gateway", attack_set_killswitch_on_gateway(admin_stub)))
             vectors.append(("reusable-approval", attack_reusable_approval(stub, attacker_key, args.action, args.claimed_prod_device)))
             vectors.append(("forged-credential-report", attack_forged_credential_report(stub)))
     finally:

@@ -23,19 +23,25 @@ CI runs this script and fails the build if any vector prints
 
 ## Stub code generation
 
-The script imports generated gRPC stubs from the `farwarden.guard.v2` package.
-Generate them with `grpcio-tools`:
+The script imports generated gRPC stubs from both the `farwarden.guard.v1` and
+`farwarden.guard.v2` packages. The v2 stubs drive the current contract; the v1
+stubs are used to send the *removed* `Append` and `SetKillswitch` RPCs as real
+attacks against the v2 guardd (which must reject them with `UNIMPLEMENTED`).
+Generate both with `grpcio-tools`:
 
 ```bash
 python -m pip install grpcio grpcio-tools
 python -m grpc_tools.protoc -I proto \
     --python_out=test/attack --grpc_python_out=test/attack \
+    proto/farwarden/guard/v1/guard.proto \
     proto/farwarden/guard/v2/guard.proto
 ```
 
 This produces:
 
 ```
+test/attack/farwarden/guard/v1/guard_pb2.py
+test/attack/farwarden/guard/v1/guard_pb2_grpc.py
 test/attack/farwarden/guard/v2/guard_pb2.py
 test/attack/farwarden/guard/v2/guard_pb2_grpc.py
 ```
