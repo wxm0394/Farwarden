@@ -8,7 +8,10 @@
 #![forbid(unsafe_code)]
 
 use clap::Parser;
-use fw_guardd::{peer::verify_peer_uid, server::GuardService, AuditStore, KillswitchStore};
+use fw_guardd::{
+    approval::parse_approval_key, peer::verify_peer_uid, server::GuardService, AuditStore,
+    KillswitchStore,
+};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -30,6 +33,10 @@ struct Args {
     )]
     socket: PathBuf,
 
+    /// Unix domain socket file mode (must be "0600" or "0660").
+    #[arg(long, default_value = "0600", env = "GUARDD_SOCKET_MODE")]
+    socket_mode: String,
+
     /// Data directory for audit DB and killswitch state.
     #[arg(
         long,
@@ -46,9 +53,28 @@ struct Args {
     #[arg(long, default_value_t = 300, env = "GUARDD_APPROVAL_TTL")]
     approval_ttl: u64,
 
+    /// Path to the HMAC-SHA256 approval verification key file (>= 32 bytes or 64 hex chars).
+    /// When omitted, all approval attempts fail closed.
+    #[arg(long, env = "GUARDD_APPROVAL_KEY_FILE")]
+    approval_key_file: Option<PathBuf>,
+
     /// Log level (trace, debug, info, warn, error).
     #[arg(long, default_value = "info", env = "RUST_LOG")]
     log_level: String,
+}
+
+/// Validate and parse the configured socket mode.
+///
+/// Only `0600` (same-UID only) and `0660` (owner + IPC group, still gated by
+/// `SO_PEERCRED`) are accepted; world permissions are strictly rejected.
+fn parse_socket_mode(mode: &str) -> Result<u32, String> {
+    match mode.trim() {
+        "0600" | "600" => Ok(0o600),
+        "0660" | "660" => Ok(0o660),
+        other => Err(format!(
+            "invalid socket mode '{other}': only 0600 or 0660 is permitted"
+        )),
+    }
 }
 
 /// Build a tracing `EnvFilter` from an optional env value and a CLI level.
@@ -83,6 +109,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize tracing.
     init_logging(&args.log_level);
+
+    let socket_mode = parse_socket_mode(&args.socket_mode)?;
 
     // Ensure data directory exists.
     std::fs::create_dir_all(&args.data_dir).map_err(|e| {
@@ -121,8 +149,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("killswitch store opened at {}", ks_path.display());
 
     // Build the service.
-    let service = GuardService::new(audit, killswitch, args.allowed_uid, args.approval_ttl)
+    let mut service = GuardService::new(audit, killswitch, args.allowed_uid, args.approval_ttl)
         .map_err(|e| format!("failed to create policy engine: {e}"))?;
+
+    if let Some(key_path) = &args.approval_key_file {
+        let raw = std::fs::read(key_path).map_err(|e| {
+            format!(
+                "failed to read approval key file {}: {e}",
+                key_path.display()
+            )
+        })?;
+        let key = parse_approval_key(&raw)
+            .map_err(|e| format!("invalid approval key file {}: {e}", key_path.display()))?;
+        service = service
+            .with_approval_hmac_key(key)
+            .map_err(|e| format!("failed to configure approval verifier: {e}"))?;
+        info!(
+            "loaded approval verification key from {}",
+            key_path.display()
+        );
+    } else {
+        warn!("no --approval-key-file configured; approval requests will fail closed");
+    }
 
     // Prepare the socket.
     if args.socket.exists() {
@@ -143,18 +191,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = UnixListener::bind(&args.socket)
         .map_err(|e| format!("failed to bind Unix socket {}: {e}", args.socket.display()))?;
-    // Set socket permissions to 0600.
+    // Set socket permissions (0600 or 0660).
     let mut perms = std::fs::metadata(&args.socket)
         .map_err(|e| format!("failed to stat socket {}: {e}", args.socket.display()))?
         .permissions();
-    perms.set_mode(0o600);
+    perms.set_mode(socket_mode);
     std::fs::set_permissions(&args.socket, perms).map_err(|e| {
         format!(
             "failed to set socket permissions on {}: {e}",
             args.socket.display()
         )
     })?;
-    info!("listening on {} (mode 0600)", args.socket.display());
+    info!(
+        "listening on {} (mode {:04o})",
+        args.socket.display(),
+        socket_mode
+    );
 
     // tokio's UnixListener::from_std requires the socket to be non-blocking.
     // Without this, from_std panics on tokio 1.54.x.
@@ -342,5 +394,32 @@ mod tests {
             Args::try_parse_from(["farwarden-guardd", "--socket", "/tmp/cli-test/guardd.sock"])
                 .unwrap();
         assert_eq!(args.socket, PathBuf::from("/tmp/cli-test/guardd.sock"));
+    }
+
+    #[test]
+    fn parse_socket_mode_allows_0600_and_0660_only() {
+        assert_eq!(parse_socket_mode("0600").unwrap(), 0o600);
+        assert_eq!(parse_socket_mode("600").unwrap(), 0o600);
+        assert_eq!(parse_socket_mode("0660").unwrap(), 0o660);
+        assert_eq!(parse_socket_mode("660").unwrap(), 0o660);
+        assert!(parse_socket_mode("0666").is_err());
+        assert!(parse_socket_mode("0777").is_err());
+        assert!(parse_socket_mode("0644").is_err());
+        assert!(parse_socket_mode("invalid").is_err());
+    }
+
+    #[test]
+    fn env_vars_are_read_for_socket_mode_and_approval_key_file() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g_mode = EnvVarGuard::new("GUARDD_SOCKET_MODE");
+        g_mode.set("0660");
+        let g_key = EnvVarGuard::new("GUARDD_APPROVAL_KEY_FILE");
+        g_key.set("/etc/farwarden/guardd-approval.key");
+        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        assert_eq!(args.socket_mode, "0660");
+        assert_eq!(
+            args.approval_key_file,
+            Some(PathBuf::from("/etc/farwarden/guardd-approval.key"))
+        );
     }
 }
