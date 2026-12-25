@@ -55,6 +55,7 @@ type Flow struct {
 // Result is the outcome of an approval flow.
 type Result struct {
 	Credential []byte
+	Response   *guardv1.ApproveResponse
 	Error      error
 }
 
@@ -98,10 +99,12 @@ func (m *Manager) RegisterChannel(ch Channel) error {
 // Open starts an approval flow for the given action. It calls guardd to
 // create the flow, then delivers the request via the named channel.
 func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.Actor, action *guardv1.Action, tier guardv1.DeviceTier, contextMsg string) (*Flow, error) {
-	if m == nil {
-		return nil, errors.New("approval: nil manager")
+	if m == nil || m.guard == nil {
+		return nil, errors.New("approval: nil manager or guard client")
 	}
+	m.mu.Lock()
 	ch, ok := m.channels[channelName]
+	m.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("approval: unknown channel %q", channelName)
 	}
@@ -121,11 +124,13 @@ func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.A
 		return nil, fmt.Errorf("approval: guardd did not return NEEDS_APPROVAL: %v", dec)
 	}
 
+	now := time.Now()
+	expiresAt := now.Add(30 * time.Minute) // fallback display TTL; guardd enforces its own authoritative TTL
 	flow := &Flow{
 		ID:          dec.ApprovalId,
 		ChannelName: channelName,
-		CreatedAt:   time.Now(),
-		ExpiresAt:   time.Now().Add(30 * time.Minute), // default TTL; guardd enforces its own
+		CreatedAt:   now,
+		ExpiresAt:   expiresAt,
 		Done:        make(chan struct{}),
 		Request: &Request{
 			ApprovalID:  dec.ApprovalId,
@@ -134,7 +139,7 @@ func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.A
 			DeviceTier:  tier,
 			Context:     contextMsg,
 			RequestHash: dec.RequestHash,
-			ExpiresAt:   time.Now().Add(30 * time.Minute),
+			ExpiresAt:   expiresAt,
 		},
 	}
 
@@ -156,45 +161,50 @@ func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.A
 }
 
 // waitForChannel waits for the channel to return a credential, then forwards
-// it to guardd for verification.
+// it to guardd for verification before marking the flow complete.
 func (m *Manager) waitForChannel(ctx context.Context, flow *Flow, ch Channel) {
 	cred, err := ch.Wait(ctx, flow.ChannelRef)
-	flow.mu.Lock()
-	flow.Result = &Result{Credential: cred, Error: err}
-	close(flow.Done)
-	flow.mu.Unlock()
-
 	if err != nil {
 		// Channel error (timeout, cancelled, etc.). Nothing to forward.
+		flow.mu.Lock()
+		flow.Result = &Result{Error: err}
+		close(flow.Done)
+		flow.mu.Unlock()
 		return
 	}
 
 	// Forward credential to guardd for verification.
-	_, err = m.guard.Approve(ctx, &guardv1.ApproveRequest{
+	resp, err := m.guard.Approve(ctx, &guardv1.ApproveRequest{
 		ApprovalId: flow.ID,
 		Credential: &guardv1.ApprovalCredential{Token: cred},
 	})
 	flow.mu.Lock()
-	flow.Result.Error = err
+	flow.Result = &Result{Credential: cred, Response: resp, Error: err}
+	close(flow.Done)
 	flow.mu.Unlock()
 }
 
 // Wait blocks until the flow completes or the context is cancelled. It returns
 // the guardd approval result (approved=true means the action may proceed).
 func (m *Manager) Wait(ctx context.Context, flow *Flow) (*guardv1.ApproveResponse, error) {
+	if flow == nil {
+		return nil, errors.New("approval: nil flow")
+	}
 	select {
 	case <-flow.Done:
 		flow.mu.Lock()
-		err := flow.Result.Error
+		res := flow.Result
 		flow.mu.Unlock()
-		if err != nil {
-			return nil, err
+		if res == nil {
+			return nil, errors.New("approval: missing flow result")
 		}
-		// The credential was already forwarded in waitForChannel; we just need
-		// to return the result. Since guardd was called asynchronously, we
-		// can't easily get the ApproveResponse here. For the scaffold, we
-		// return a synthetic response.
-		return &guardv1.ApproveResponse{Approved: true, Reason: ""}, nil
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.Response == nil {
+			return nil, errors.New("approval: empty approve response from guardd")
+		}
+		return res.Response, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

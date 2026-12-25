@@ -9,8 +9,13 @@ Requires=farwarden-guardd.service
 
 [Service]
 Type=simple
-User=farwarden
-Group=farwarden
+# Separate unprivileged user from farwarden-guardd so a compromised gateway
+# cannot access guardd's audit DB, killswitch state, or approval key.
+# SupplementaryGroups=farwarden allows connecting to /run/farwarden/guardd.sock
+# (0660), while guardd enforces the gateway's exact UID via SO_PEERCRED.
+User=farwarden-gateway
+Group=farwarden-gateway
+SupplementaryGroups=farwarden
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
@@ -23,18 +28,15 @@ RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
-# Runtime directory for the socket (shared with guardd).
-RuntimeDirectory=farwarden
-RuntimeDirectoryMode=0700
-# Data directory for snapshots.
-StateDirectory=farwarden
+# Data directory for snapshots (owner-only 0700).
+StateDirectory=farwarden-gateway
 StateDirectoryMode=0700
 
 ExecStart=/usr/local/bin/farwarden \
     --socket /run/farwarden/guardd.sock \
     --inventory /etc/farwarden/inventory.yaml \
     --runbooks /etc/farwarden/runbooks \
-    --snapshots /var/lib/farwarden/snapshots \
+    --snapshots /var/lib/farwarden-gateway/snapshots \
     --log-level info \
     gateway
 

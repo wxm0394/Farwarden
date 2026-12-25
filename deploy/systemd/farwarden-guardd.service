@@ -7,8 +7,16 @@ After=network.target
 
 [Service]
 Type=simple
-User=farwarden
+# Dedicated user that exclusively owns the audit DB, killswitch state, and
+# approval HMAC verification key. Group=farwarden is shared only with the
+# gateway via SupplementaryGroups for UDS traversal; StateDirectoryMode=0700
+# prevents group access to /var/lib/farwarden-guardd.
+User=farwarden-guardd
 Group=farwarden
+# Optional environment overrides: set GUARDD_ALLOWED_UID=<uid of farwarden-gateway>
+# and GUARDD_APPROVAL_KEY_FILE=/etc/farwarden/guardd-approval.key (mode 0400,
+# owned by farwarden-guardd).
+EnvironmentFile=-/etc/farwarden/guardd.env
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
@@ -21,17 +29,17 @@ RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
-# Runtime directory for the socket (mode 0700, owned by farwarden).
+# Runtime directory for the socket (mode 0750 so group farwarden can traverse).
 RuntimeDirectory=farwarden
-RuntimeDirectoryMode=0700
-# Data directory for the audit DB and killswitch state.
-StateDirectory=farwarden
+RuntimeDirectoryMode=0750
+# Data directory for the audit DB and killswitch state (owner-only 0700).
+StateDirectory=farwarden-guardd
 StateDirectoryMode=0700
 
 ExecStart=/usr/local/bin/farwarden-guardd \
     --socket /run/farwarden/guardd.sock \
-    --data-dir /var/lib/farwarden \
-    --allowed-uid 1000 \
+    --socket-mode 0660 \
+    --data-dir /var/lib/farwarden-guardd \
     --approval-ttl 1800 \
     --log-level info
 
