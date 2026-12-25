@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 )
 
 // newPolicyCmd builds the policy subcommand.
@@ -16,12 +16,13 @@ func newPolicyCmd(cfg *Config) *cobra.Command {
 	}
 	cmd.AddCommand(
 		&cobra.Command{
-			Use:   "decide ACTION DEVICE_TIER",
-			Short: "Evaluate an action against guardd policy for a given device tier",
+			Use:   "decide ACTION DEVICE_ID",
+			Short: "Evaluate an action against guardd policy for a given device",
 			Long: `Evaluate an action against guardd's policy engine.
 
 The action name should be in canonical form (e.g., "runbook:disk_usage").
-The device tier must be one of: tier0, tier1, tier2.
+The device id must match an entry in the guardd inventory file; guardd maps
+the device id to its tier internally.
 
 This command connects to guardd and requests a policy decision. It prints
 the verdict (ALLOW, NEEDS_APPROVAL, DENY), the authoritative risk level,
@@ -36,21 +37,8 @@ and the reason.`,
 }
 
 // runPolicyDecide evaluates an action against guardd policy.
-func runPolicyDecide(cfg *Config, actionName, tierStr string) error {
+func runPolicyDecide(cfg *Config, actionName, deviceID string) error {
 	ctx := context.Background()
-
-	// Parse device tier.
-	var tier guardv1.DeviceTier
-	switch tierStr {
-	case "tier0":
-		tier = guardv1.DeviceTier_DEVICE_TIER_0
-	case "tier1":
-		tier = guardv1.DeviceTier_DEVICE_TIER_1
-	case "tier2":
-		tier = guardv1.DeviceTier_DEVICE_TIER_2
-	default:
-		return fmt.Errorf("invalid device tier %q: must be tier0, tier1, or tier2", tierStr)
-	}
 
 	guard, err := connectGuard(ctx, cfg.SocketPath)
 	if err != nil {
@@ -58,11 +46,11 @@ func runPolicyDecide(cfg *Config, actionName, tierStr string) error {
 	}
 	defer func() { _ = guard.Close() }()
 
-	actor := &guardv1.Actor{Id: "cli-operator", Name: "CLI Operator"}
-	dec, err := guard.Decide(ctx, &guardv1.DecideRequest{
-		Actor:      actor,
-		Action:     &guardv1.Action{Name: actionName, ParamSummary: ""},
-		DeviceTier: tier,
+	actor := &guardv2.Actor{Id: "cli-operator", Name: "CLI Operator"}
+	dec, err := guard.Decide(ctx, &guardv2.DecideRequest{
+		Actor:    actor,
+		Action:   &guardv2.Action{Name: actionName, ParamSummary: ""},
+		DeviceId: deviceID,
 	})
 	if err != nil {
 		return fmt.Errorf("guardd unreachable: %w", err)
@@ -74,7 +62,7 @@ func runPolicyDecide(cfg *Config, actionName, tierStr string) error {
 	reason := d.GetReason()
 
 	fmt.Printf("Action:     %s\n", actionName)
-	fmt.Printf("Tier:       %s\n", tierStr)
+	fmt.Printf("DeviceID:   %s\n", deviceID)
 	fmt.Printf("Verdict:    %s\n", verdict)
 	fmt.Printf("Risk:       %s\n", risk)
 	fmt.Printf("Reason:     %s\n", reason)

@@ -28,6 +28,8 @@ dist/
 *.dll
 *.so
 *.dylib
+__pycache__/
+*.pyc
 
 # --- Go ---
 vendor/

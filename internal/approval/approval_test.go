@@ -8,19 +8,19 @@ import (
 	"sync/atomic"
 	"testing"
 
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 )
 
 type stubGuard struct {
-	reqResp *guardv1.RequestApprovalResponse
+	reqResp *guardv2.RequestApprovalResponse
 	reqErr  error
-	appResp *guardv1.ApproveResponse
+	appResp *guardv2.ApproveResponse
 	appErr  error
 	called  atomic.Bool
 	nextID  atomic.Int64
 }
 
-func (g *stubGuard) RequestApproval(_ context.Context, _ *guardv1.RequestApprovalRequest) (*guardv1.RequestApprovalResponse, error) {
+func (g *stubGuard) RequestApproval(_ context.Context, _ *guardv2.RequestApprovalRequest) (*guardv2.RequestApprovalResponse, error) {
 	if g.reqErr != nil {
 		return nil, g.reqErr
 	}
@@ -31,8 +31,8 @@ func (g *stubGuard) RequestApproval(_ context.Context, _ *guardv1.RequestApprova
 	if id == "" {
 		id = fmt.Sprintf("ap-%d", g.nextID.Add(1))
 	}
-	return &guardv1.RequestApprovalResponse{
-		Decision: &guardv1.Decision{
+	return &guardv2.RequestApprovalResponse{
+		Decision: &guardv2.Decision{
 			Verdict:       g.reqResp.Decision.Verdict,
 			Reason:        g.reqResp.Decision.Reason,
 			ApprovalId:    id,
@@ -42,7 +42,7 @@ func (g *stubGuard) RequestApproval(_ context.Context, _ *guardv1.RequestApprova
 	}, nil
 }
 
-func (g *stubGuard) Approve(_ context.Context, _ *guardv1.ApproveRequest) (*guardv1.ApproveResponse, error) {
+func (g *stubGuard) Approve(_ context.Context, _ *guardv2.ApproveRequest) (*guardv2.ApproveResponse, error) {
 	g.called.Store(true)
 	if g.appErr != nil {
 		return nil, g.appErr
@@ -69,14 +69,14 @@ func (c *stubChannel) Wait(_ context.Context, _ string) ([]byte, error) {
 
 func TestWaitReturnsActualGuarddRejection(t *testing.T) {
 	g := &stubGuard{
-		reqResp: &guardv1.RequestApprovalResponse{
-			Decision: &guardv1.Decision{
-				Verdict:     guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+		reqResp: &guardv2.RequestApprovalResponse{
+			Decision: &guardv2.Decision{
+				Verdict:     guardv2.Decision_VERDICT_NEEDS_APPROVAL,
 				ApprovalId:  "ap-1",
 				RequestHash: "hash-1",
 			},
 		},
-		appResp: &guardv1.ApproveResponse{
+		appResp: &guardv2.ApproveResponse{
 			Approved: false,
 			Reason:   "signature verification failed",
 		},
@@ -89,9 +89,9 @@ func TestWaitReturnsActualGuarddRejection(t *testing.T) {
 	flow, err := m.Open(
 		context.Background(),
 		"slack",
-		&guardv1.Actor{Id: "agent", Name: "Agent"},
-		&guardv1.Action{Name: "runbook:deploy_release"},
-		guardv1.DeviceTier_DEVICE_TIER_0,
+		&guardv2.Actor{Id: "agent", Name: "Agent"},
+		&guardv2.Action{Name: "runbook:deploy_release"},
+		"dev-1",
 		"deploy",
 	)
 	if err != nil {
@@ -112,14 +112,14 @@ func TestWaitReturnsActualGuarddRejection(t *testing.T) {
 
 func TestWaitReturnsGuarddApproval(t *testing.T) {
 	g := &stubGuard{
-		reqResp: &guardv1.RequestApprovalResponse{
-			Decision: &guardv1.Decision{
-				Verdict:     guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+		reqResp: &guardv2.RequestApprovalResponse{
+			Decision: &guardv2.Decision{
+				Verdict:     guardv2.Decision_VERDICT_NEEDS_APPROVAL,
 				ApprovalId:  "ap-2",
 				RequestHash: "hash-2",
 			},
 		},
-		appResp: &guardv1.ApproveResponse{
+		appResp: &guardv2.ApproveResponse{
 			Approved: true,
 			Reason:   "approved",
 		},
@@ -132,9 +132,9 @@ func TestWaitReturnsGuarddApproval(t *testing.T) {
 	flow, err := m.Open(
 		context.Background(),
 		"slack",
-		&guardv1.Actor{Id: "agent", Name: "Agent"},
-		&guardv1.Action{Name: "runbook:deploy_release"},
-		guardv1.DeviceTier_DEVICE_TIER_0,
+		&guardv2.Actor{Id: "agent", Name: "Agent"},
+		&guardv2.Action{Name: "runbook:deploy_release"},
+		"dev-1",
 		"deploy",
 	)
 	if err != nil {
@@ -153,9 +153,9 @@ func TestWaitReturnsGuarddApproval(t *testing.T) {
 func TestWaitFailsClosedOnGuarddErrorAndChannelError(t *testing.T) {
 	t.Run("guardd Approve RPC error", func(t *testing.T) {
 		g := &stubGuard{
-			reqResp: &guardv1.RequestApprovalResponse{
-				Decision: &guardv1.Decision{
-					Verdict:     guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+			reqResp: &guardv2.RequestApprovalResponse{
+				Decision: &guardv2.Decision{
+					Verdict:     guardv2.Decision_VERDICT_NEEDS_APPROVAL,
 					ApprovalId:  "ap-3",
 					RequestHash: "hash-3",
 				},
@@ -164,7 +164,7 @@ func TestWaitFailsClosedOnGuarddErrorAndChannelError(t *testing.T) {
 		}
 		m := NewManager(g)
 		_ = m.RegisterChannel(&stubChannel{name: "slack", cred: []byte("mac")})
-		flow, err := m.Open(context.Background(), "slack", nil, nil, guardv1.DeviceTier_DEVICE_TIER_0, "")
+		flow, err := m.Open(context.Background(), "slack", nil, nil, "dev-1", "")
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
@@ -175,9 +175,9 @@ func TestWaitFailsClosedOnGuarddErrorAndChannelError(t *testing.T) {
 
 	t.Run("channel Wait error does not call guardd Approve", func(t *testing.T) {
 		g := &stubGuard{
-			reqResp: &guardv1.RequestApprovalResponse{
-				Decision: &guardv1.Decision{
-					Verdict:     guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+			reqResp: &guardv2.RequestApprovalResponse{
+				Decision: &guardv2.Decision{
+					Verdict:     guardv2.Decision_VERDICT_NEEDS_APPROVAL,
 					ApprovalId:  "ap-4",
 					RequestHash: "hash-4",
 				},
@@ -185,7 +185,7 @@ func TestWaitFailsClosedOnGuarddErrorAndChannelError(t *testing.T) {
 		}
 		m := NewManager(g)
 		_ = m.RegisterChannel(&stubChannel{name: "slack", err: errors.New("operator timed out")})
-		flow, err := m.Open(context.Background(), "slack", nil, nil, guardv1.DeviceTier_DEVICE_TIER_0, "")
+		flow, err := m.Open(context.Background(), "slack", nil, nil, "dev-1", "")
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
@@ -200,14 +200,14 @@ func TestWaitFailsClosedOnGuarddErrorAndChannelError(t *testing.T) {
 
 func TestManagerConcurrentRegisterAndOpen(t *testing.T) {
 	g := &stubGuard{
-		reqResp: &guardv1.RequestApprovalResponse{
-			Decision: &guardv1.Decision{
-				Verdict:     guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+		reqResp: &guardv2.RequestApprovalResponse{
+			Decision: &guardv2.Decision{
+				Verdict:     guardv2.Decision_VERDICT_NEEDS_APPROVAL,
 				ApprovalId:  "",
 				RequestHash: "hash-race",
 			},
 		},
-		appResp: &guardv1.ApproveResponse{Approved: true},
+		appResp: &guardv2.ApproveResponse{Approved: true},
 	}
 	m := NewManager(g)
 	_ = m.RegisterChannel(&stubChannel{name: "primary", cred: []byte("mac")})
@@ -218,7 +218,7 @@ func TestManagerConcurrentRegisterAndOpen(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			_ = m.RegisterChannel(&stubChannel{name: fmt.Sprintf("extra-%d", idx), cred: []byte("mac")})
-			flow, err := m.Open(context.Background(), "primary", nil, nil, guardv1.DeviceTier_DEVICE_TIER_0, "")
+			flow, err := m.Open(context.Background(), "primary", nil, nil, "dev-1", "")
 			if err != nil {
 				t.Errorf("Open: %v", err)
 				return

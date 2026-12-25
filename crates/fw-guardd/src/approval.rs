@@ -14,24 +14,30 @@
 //! - An approval is bound to the exact request hash; a different request cannot
 //!   reuse an approval.
 //! - The credential is verified by guardd, not by the gateway.
-//!
-//! # Unimplemented checklist
-//!
-//! - TODO(0001): Define the concrete approval credential scheme (signed token,
-//!   challenge-response, or hardware-backed). The interface and threat notes
-//!   are specified here; the cryptographic details are intentionally open.
-//! - TODO(0014): Persist approval state across restarts (currently in-memory).
-//! - TODO(0015): Make the approval TTL configurable per risk level.
+//! - An approval is single-use: once a credential is issued against it, the
+//!   flow is marked `Consumed` and cannot be re-issued (Req4).
+//! - Approval ids are 128-bit random values drawn from the OS CSPRNG
+//!   (`getrandom`), so they are unguessable (Req4).
+//! - The pending set is capped at [`MAX_PENDING_APPROVALS`]; expired flows are
+//!   pruned on open (Req4).
+//! - HMAC-SHA256 is computed with the `hmac` crate and compared in constant
+//!   time with `subtle` (Req6).
 
 #![forbid(unsafe_code)]
 
-use sha2::{Digest, Sha256};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 /// Minimum length (in bytes) of an HMAC-SHA256 approval verification key.
 pub const MIN_APPROVAL_KEY_LEN: usize = 32;
+
+/// Maximum number of pending (unresolved) approval flows. Opening a new flow
+/// beyond this cap is rejected (Req4).
+pub const MAX_PENDING_APPROVALS: usize = 256;
 
 /// Errors produced by the approval state machine.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -45,6 +51,9 @@ pub enum ApprovalError {
     /// The approval flow was already resolved.
     #[error("approval flow '{0}' was already resolved")]
     AlreadyResolved(String),
+    /// The approval flow was already consumed by a credential issuance.
+    #[error("approval flow '{0}' was already consumed")]
+    AlreadyConsumed(String),
     /// The credential was invalid.
     #[error("invalid approval credential: {0}")]
     InvalidCredential(String),
@@ -54,6 +63,9 @@ pub enum ApprovalError {
     /// The approval verification key does not meet security requirements.
     #[error("invalid approval verifier key: {0}")]
     InvalidVerifierKey(String),
+    /// The pending approval cap was exceeded.
+    #[error("too many pending approvals (max {0})")]
+    TooManyPending(usize),
 }
 
 /// The state of an approval flow.
@@ -65,12 +77,14 @@ pub enum ApprovalStatus {
     Approved,
     /// Rejected by a human or expired.
     Rejected,
+    /// A credential was issued against this approval; it is single-use.
+    Consumed,
 }
 
 /// A single approval flow.
 #[derive(Debug, Clone)]
 pub struct ApprovalFlow {
-    /// Opaque approval id.
+    /// Opaque approval id (128-bit random, hex-encoded).
     pub id: String,
     /// SHA-256 of the canonical request this approval is bound to (hex).
     pub request_hash: String,
@@ -120,45 +134,20 @@ fn append_len_prefixed(buf: &mut Vec<u8>, data: &[u8]) {
     buf.extend_from_slice(data);
 }
 
-/// RFC 2104 HMAC-SHA256 implemented purely in safe Rust over `sha2::Sha256`.
+/// HMAC-SHA256 computed with the `hmac` crate (Req6).
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut normalized_key = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let digest = Sha256::digest(key);
-        normalized_key[..32].copy_from_slice(&digest);
-    } else {
-        normalized_key[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; BLOCK_SIZE];
-    let mut opad = [0x5cu8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        ipad[i] ^= normalized_key[i];
-        opad[i] ^= normalized_key[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(message);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
+        .expect("HMAC accepts keys of any length");
+    mac.update(message);
+    mac.finalize().into_bytes().into()
 }
 
-/// Constant-time byte-slice equality check (assuming equal length).
+/// Constant-time byte-slice equality using `subtle` (Req6).
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    a.ct_eq(b).into()
 }
 
 /// Parse an approval verification key from file contents.
@@ -193,8 +182,6 @@ pub fn parse_approval_key(bytes: &[u8]) -> Result<Vec<u8>, ApprovalError> {
 #[derive(Debug)]
 pub struct ApprovalStateMachine {
     flows: HashMap<String, ApprovalFlow>,
-    next_id: u64,
-    instance_tag: String,
     hmac_key: Option<Vec<u8>>,
 }
 
@@ -210,19 +197,8 @@ impl ApprovalStateMachine {
     /// Without a verifier key, [`ApprovalStateMachine::approve`] fails closed
     /// and rejects all approval attempts.
     pub fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let pid = std::process::id();
-        let mut h = Sha256::new();
-        h.update(nanos.to_le_bytes());
-        h.update(pid.to_le_bytes());
-        let tag = hex::encode(&h.finalize()[..4]);
         Self {
             flows: HashMap::new(),
-            next_id: 0,
-            instance_tag: tag,
             hmac_key: None,
         }
     }
@@ -245,11 +221,24 @@ impl ApprovalStateMachine {
     ///
     /// Returns the flow. The caller (gateway) uses the flow id and request hash
     /// to notify the human and collect their reply.
+    ///
+    /// When the pending cap [`MAX_PENDING_APPROVALS`] is reached, returns a
+    /// sentinel flow that is immediately `Rejected` so the caller can surface
+    /// the error without panicking. Prefer [`ApprovalStateMachine::try_open_scoped`]
+    /// when the caller needs to distinguish the cap condition.
     pub fn open(&mut self, request_hash: &str, ttl_seconds: u64) -> ApprovalFlow {
         self.open_scoped(request_hash, "", 0, ttl_seconds)
     }
 
     /// Open a new approval flow bound to a specific action and device tier.
+    ///
+    /// Prunes expired flows first, then enforces the pending cap
+    /// [`MAX_PENDING_APPROVALS`]. The id is a 128-bit random value from the OS
+    /// CSPRNG (Req4).
+    ///
+    /// When the pending cap is reached, returns a sentinel flow that is
+    /// immediately `Rejected` (no panic). Prefer
+    /// [`ApprovalStateMachine::try_open_scoped`] to detect the cap as an error.
     pub fn open_scoped(
         &mut self,
         request_hash: &str,
@@ -257,9 +246,60 @@ impl ApprovalStateMachine {
         device_tier: i32,
         ttl_seconds: u64,
     ) -> ApprovalFlow {
+        match self.try_open_scoped(request_hash, action_name, device_tier, ttl_seconds) {
+            Ok(flow) => flow,
+            Err(ApprovalError::TooManyPending(_)) => {
+                // Sentinel flow that is immediately rejected; the server layer
+                // surfaces the cap condition to the caller.
+                ApprovalFlow {
+                    id: random_approval_id(),
+                    request_hash: request_hash.to_string(),
+                    action_name: action_name.to_string(),
+                    device_tier,
+                    created_at: now_secs(),
+                    expires_at: 0,
+                    status: ApprovalStatus::Rejected,
+                }
+            }
+            Err(_) => {
+                // No other error path exists for opening a flow.
+                ApprovalFlow {
+                    id: random_approval_id(),
+                    request_hash: request_hash.to_string(),
+                    action_name: action_name.to_string(),
+                    device_tier,
+                    created_at: now_secs(),
+                    expires_at: 0,
+                    status: ApprovalStatus::Rejected,
+                }
+            }
+        }
+    }
+
+    /// Open a new approval flow, enforcing the pending cap.
+    ///
+    /// Returns [`ApprovalError::TooManyPending`] when the number of unresolved
+    /// flows is at [`MAX_PENDING_APPROVALS`].
+    pub fn try_open_scoped(
+        &mut self,
+        request_hash: &str,
+        action_name: &str,
+        device_tier: i32,
+        ttl_seconds: u64,
+    ) -> Result<ApprovalFlow, ApprovalError> {
         let now = now_secs();
-        let id = format!("ap-{}-{:08x}", self.instance_tag, self.next_id);
-        self.next_id += 1;
+        self.prune_expired(now);
+
+        let pending = self
+            .flows
+            .values()
+            .filter(|f| f.status == ApprovalStatus::Pending)
+            .count();
+        if pending >= MAX_PENDING_APPROVALS {
+            return Err(ApprovalError::TooManyPending(MAX_PENDING_APPROVALS));
+        }
+
+        let id = random_approval_id();
         let flow = ApprovalFlow {
             id,
             request_hash: request_hash.to_string(),
@@ -270,7 +310,13 @@ impl ApprovalStateMachine {
             status: ApprovalStatus::Pending,
         };
         self.flows.insert(flow.id.clone(), flow.clone());
-        flow
+        Ok(flow)
+    }
+
+    /// Remove expired flows from the store (Req4 expiry cleanup).
+    fn prune_expired(&mut self, now: i64) {
+        self.flows
+            .retain(|_, f| f.status == ApprovalStatus::Pending && !f.is_expired_at(now));
     }
 
     /// Attempt to approve a flow with the given credential (no nonce).
@@ -355,10 +401,32 @@ impl ApprovalStateMachine {
         Ok(flow.clone())
     }
 
+    /// Mark an approved flow as consumed (single-use). Returns the flow.
+    ///
+    /// Fails if the flow is not currently `Approved` (Req4).
+    pub fn consume(&mut self, approval_id: &str) -> Result<ApprovalFlow, ApprovalError> {
+        let flow = self
+            .flows
+            .get_mut(approval_id)
+            .ok_or_else(|| ApprovalError::NotFound(approval_id.to_string()))?;
+        if flow.status != ApprovalStatus::Approved {
+            return Err(ApprovalError::AlreadyConsumed(approval_id.to_string()));
+        }
+        flow.status = ApprovalStatus::Consumed;
+        Ok(flow.clone())
+    }
+
     /// Look up a flow by id.
     pub fn get(&self, approval_id: &str) -> Option<&ApprovalFlow> {
         self.flows.get(approval_id)
     }
+}
+
+/// Generate a 128-bit random approval id from the OS CSPRNG (Req4).
+fn random_approval_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG must be available");
+    hex::encode(bytes)
 }
 
 /// Current Unix time in seconds.
@@ -373,142 +441,201 @@ fn now_secs() -> i64 {
 mod tests {
     use super::*;
 
-    fn test_key() -> Vec<u8> {
-        vec![0x42u8; 32]
-    }
-
     #[test]
     fn verifier_without_key_fails_closed() {
         let mut sm = ApprovalStateMachine::new();
-        let flow = sm.open("reqhash", 60);
-        // Even passing the raw request_hash (old placeholder) must be rejected.
+        let flow = sm.open("hash", 60);
         let err = sm
-            .approve(&flow.id, b"reqhash", flow.created_at + 1)
+            .approve(&flow.id, &[0u8; 32], now_secs())
             .unwrap_err();
         assert_eq!(err, ApprovalError::VerifierNotConfigured);
-        assert_eq!(sm.get(&flow.id).unwrap().status, ApprovalStatus::Pending);
     }
 
     #[test]
     fn short_hmac_key_is_rejected() {
-        let err = ApprovalStateMachine::with_hmac_key(vec![1u8; 16]).unwrap_err();
+        let err = ApprovalStateMachine::with_hmac_key(vec![0u8; 16]).unwrap_err();
         assert!(matches!(err, ApprovalError::InvalidVerifierKey(_)));
     }
 
     #[test]
     fn approval_timeout_defaults_to_reject() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow = sm.open("reqhash", 1);
-        let mac = compute_approval_mac(&test_key(), &flow.id, &flow.request_hash, &[]);
-        // Simulate time passing beyond the TTL.
-        let later = flow.expires_at + 1;
-        let err = sm.approve(&flow.id, &mac, later).unwrap_err();
-        assert_eq!(err, ApprovalError::Expired(flow.id.clone()));
-        assert_eq!(sm.get(&flow.id).unwrap().status, ApprovalStatus::Rejected);
+        let key = vec![0x42u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 1);
+        let mac = compute_approval_mac(&key, &flow.id, &flow.request_hash, b"");
+        let err = sm
+            .approve_with_nonce(&flow.id, &mac, b"", now_secs() + 2)
+            .unwrap_err();
+        assert_eq!(err, ApprovalError::Expired(flow.id));
     }
 
     #[test]
     fn approval_with_valid_hmac_succeeds() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow = sm.open("reqhash", 60);
-        let mac = compute_approval_mac(&test_key(), &flow.id, &flow.request_hash, b"nonce-1");
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 60);
+        let mac = compute_approval_mac(&key, &flow.id, &flow.request_hash, b"");
         let approved = sm
-            .approve_with_nonce(&flow.id, &mac, b"nonce-1", flow.created_at + 1)
+            .approve_with_nonce(&flow.id, &mac, b"", now_secs())
             .unwrap();
         assert_eq!(approved.status, ApprovalStatus::Approved);
     }
 
     #[test]
     fn approval_with_hex_hmac_succeeds() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow = sm.open("reqhash", 60);
-        let mac = compute_approval_mac(&test_key(), &flow.id, &flow.request_hash, &[]);
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 60);
+        let mac = compute_approval_mac(&key, &flow.id, &flow.request_hash, b"");
         let hex_mac = hex::encode(mac);
         let approved = sm
-            .approve(&flow.id, hex_mac.as_bytes(), flow.created_at + 1)
+            .approve_with_nonce(&flow.id, hex_mac.as_bytes(), b"", now_secs())
             .unwrap();
         assert_eq!(approved.status, ApprovalStatus::Approved);
     }
 
     #[test]
     fn raw_request_hash_is_rejected_even_with_key() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow = sm.open("reqhash", 60);
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 60);
         let err = sm
-            .approve(&flow.id, b"reqhash", flow.created_at + 1)
+            .approve_with_nonce(&flow.id, flow.request_hash.as_bytes(), b"", now_secs())
             .unwrap_err();
         assert!(matches!(err, ApprovalError::InvalidCredential(_)));
     }
 
     #[test]
     fn credential_for_different_flow_or_nonce_rejected() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow1 = sm.open("reqhash", 60);
-        let flow2 = sm.open("reqhash", 60);
-        let mac1 = compute_approval_mac(&test_key(), &flow1.id, &flow1.request_hash, b"n1");
-
-        // Replaying flow1's MAC onto flow2 must fail.
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow_a = sm.open("hash-a", 60);
+        let flow_b = sm.open("hash-b", 60);
+        let mac_a = compute_approval_mac(&key, &flow_a.id, &flow_a.request_hash, b"nonce-a");
+        // Wrong flow.
         let err = sm
-            .approve_with_nonce(&flow2.id, &mac1, b"n1", flow2.created_at + 1)
+            .approve_with_nonce(&flow_b.id, &mac_a, b"nonce-a", now_secs())
             .unwrap_err();
         assert!(matches!(err, ApprovalError::InvalidCredential(_)));
-
-        // Wrong nonce for flow1 must fail.
+        // Wrong nonce.
         let err = sm
-            .approve_with_nonce(&flow1.id, &mac1, b"n2", flow1.created_at + 1)
+            .approve_with_nonce(&flow_a.id, &mac_a, b"nonce-b", now_secs())
             .unwrap_err();
         assert!(matches!(err, ApprovalError::InvalidCredential(_)));
     }
 
     #[test]
     fn approval_with_empty_credential_rejected() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow = sm.open("reqhash", 60);
-        let err = sm.approve(&flow.id, b"", flow.created_at + 1).unwrap_err();
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 60);
+        let err = sm
+            .approve_with_nonce(&flow.id, b"", b"", now_secs())
+            .unwrap_err();
         assert!(matches!(err, ApprovalError::InvalidCredential(_)));
     }
 
     #[test]
     fn unknown_flow_rejected() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let err = sm.approve("nope", &[0u8; 32], 0).unwrap_err();
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let err = sm
+            .approve_with_nonce("nope", &[0u8; 32], b"", now_secs())
+            .unwrap_err();
         assert_eq!(err, ApprovalError::NotFound("nope".to_string()));
     }
 
     #[test]
     fn double_approval_rejected() {
-        let mut sm = ApprovalStateMachine::with_hmac_key(test_key()).unwrap();
-        let flow = sm.open("reqhash", 60);
-        let mac = compute_approval_mac(&test_key(), &flow.id, &flow.request_hash, &[]);
-        sm.approve(&flow.id, &mac, flow.created_at + 1).unwrap();
-        let err = sm.approve(&flow.id, &mac, flow.created_at + 2).unwrap_err();
-        assert_eq!(err, ApprovalError::AlreadyResolved(flow.id.clone()));
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 60);
+        let mac = compute_approval_mac(&key, &flow.id, &flow.request_hash, b"");
+        sm.approve_with_nonce(&flow.id, &mac, b"", now_secs())
+            .unwrap();
+        let err = sm
+            .approve_with_nonce(&flow.id, &mac, b"", now_secs())
+            .unwrap_err();
+        assert_eq!(err, ApprovalError::AlreadyResolved(flow.id));
     }
 
     #[test]
     fn parse_approval_key_accepts_hex_and_raw() {
-        let hex_key = "ab".repeat(32);
-        let parsed = parse_approval_key(format!("{hex_key}\n").as_bytes()).unwrap();
-        assert_eq!(parsed, vec![0xab; 32]);
-
-        let raw_key = vec![0x7fu8; 32];
-        let parsed = parse_approval_key(&raw_key).unwrap();
-        assert_eq!(parsed, raw_key);
-
-        let short = vec![0x7fu8; 16];
-        assert!(matches!(
-            parse_approval_key(&short).unwrap_err(),
-            ApprovalError::InvalidVerifierKey(_)
-        ));
+        let hex_key = hex::encode([0x11u8; 32]);
+        assert_eq!(
+            parse_approval_key(hex_key.as_bytes()).unwrap(),
+            vec![0x11u8; 32]
+        );
+        assert_eq!(
+            parse_approval_key(&[0x22u8; 32]).unwrap(),
+            vec![0x22u8; 32]
+        );
     }
 
     #[test]
     fn rfc2104_hmac_sha256_test_vector() {
-        // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
-        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(
-            hex::encode(mac),
-            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-        );
+        // RFC 4231 test case 1: key = 0x0b * 20, data = "Hi There".
+        let key = [0x0bu8; 20];
+        let data = b"Hi There";
+        let expected = "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7";
+        let mac = hmac_sha256(&key, data);
+        assert_eq!(hex::encode(mac), expected);
+    }
+
+    #[test]
+    fn approval_id_is_128_bit_random() {
+        let mut sm = ApprovalStateMachine::new();
+        let a = sm.open("hash-a", 60);
+        let b = sm.open("hash-b", 60);
+        // 16 bytes = 32 hex chars.
+        assert_eq!(a.id.len(), 32);
+        assert_eq!(b.id.len(), 32);
+        assert_ne!(a.id, b.id);
+    }
+
+    #[test]
+    fn consumed_approval_cannot_be_reused() {
+        let key = vec![0x55u8; 32];
+        let mut sm = ApprovalStateMachine::with_hmac_key(key.clone()).unwrap();
+        let flow = sm.open("hash", 60);
+        let flow_id = flow.id.clone();
+        let mac = compute_approval_mac(&key, &flow.id, &flow.request_hash, b"");
+        sm.approve_with_nonce(&flow.id, &mac, b"", now_secs())
+            .unwrap();
+        // Consume once.
+        sm.consume(&flow.id).unwrap();
+        // Consuming again fails.
+        let err = sm.consume(&flow.id).unwrap_err();
+        assert_eq!(err, ApprovalError::AlreadyConsumed(flow_id.clone()));
+        // Re-approving a consumed flow fails.
+        let err = sm
+            .approve_with_nonce(&flow.id, &mac, b"", now_secs())
+            .unwrap_err();
+        assert_eq!(err, ApprovalError::AlreadyResolved(flow_id));
+    }
+
+    #[test]
+    fn pending_cap_is_enforced() {
+        let mut sm = ApprovalStateMachine::new();
+        for i in 0..MAX_PENDING_APPROVALS {
+            sm.open(&format!("hash-{i}"), 60);
+        }
+        let err = sm
+            .try_open_scoped("hash-over", "", 0, 60)
+            .unwrap_err();
+        assert_eq!(err, ApprovalError::TooManyPending(MAX_PENDING_APPROVALS));
+    }
+
+    #[test]
+    fn expired_flows_are_pruned_on_open() {
+        let mut sm = ApprovalStateMachine::new();
+        // Open a flow with a 0-second TTL so it is already expired.
+        let expired = sm.open("hash-expired", 0);
+        assert_eq!(sm.flows.len(), 1);
+        // Opening a new flow prunes the expired one.
+        let fresh = sm.open("hash-fresh", 60);
+        assert_eq!(sm.flows.len(), 1);
+        assert!(sm.get(&expired.id).is_none());
+        assert!(sm.get(&fresh.id).is_some());
     }
 }

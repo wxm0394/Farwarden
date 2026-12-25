@@ -1,0 +1,243 @@
+//! Device inventory for `farwarden-guardd`.
+//!
+//! guardd resolves a device's criticality tier from its own inventory, never
+//! from the client. This module parses the `--inventory` YAML strictly:
+//!
+//! - Unknown fields are rejected (fail-closed on typos).
+//! - The inventory file must be a regular file with mode `<= 0640`.
+//! - A `device_id` not present in the inventory is rejected at decision time.
+//!
+//! # Security invariants
+//!
+//! - The tier is authoritative: a client cannot escalate by claiming a
+//!   production `device_id` for a low-tier device, because guardd looks the
+//!   device up in its own inventory.
+//! - Unknown devices are denied, not defaulted to a permissive tier.
+
+#![forbid(unsafe_code)]
+
+use fw_policy::DeviceTier;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::Path;
+use thiserror::Error;
+
+/// Maximum permitted mode (octal) for the inventory file. `0640` allows the
+/// owner to read/write and the group to read; anything looser is rejected.
+pub const MAX_INVENTORY_MODE: u32 = 0o640;
+
+/// Errors produced by inventory loading.
+#[derive(Debug, Error)]
+pub enum InventoryError {
+    /// The inventory file could not be read.
+    #[error("failed to read inventory '{0}': {1}")]
+    Read(String, String),
+    /// The inventory file is not a regular file.
+    #[error("inventory '{0}' is not a regular file")]
+    NotRegularFile(String),
+    /// The inventory file mode is too permissive.
+    #[error("inventory '{0}' mode {1:o} is too permissive (max {2:o})")]
+    ModeTooPermissive(String, u32, u32),
+    /// The inventory YAML could not be parsed.
+    #[error("failed to parse inventory '{0}': {1}")]
+    Parse(String, String),
+    /// A device entry is missing a required field.
+    #[error("inventory device entry missing field: {0}")]
+    MissingField(String),
+    /// A device id is duplicated.
+    #[error("duplicate device id '{0}' in inventory")]
+    DuplicateDevice(String),
+    /// An unknown device was referenced.
+    #[error("unknown device '{0}'")]
+    UnknownDevice(String),
+}
+
+/// A single device entry in the inventory.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceEntry {
+    /// Stable device identifier.
+    pub id: String,
+    /// Device criticality tier (0, 1, or 2).
+    pub tier: u32,
+}
+
+/// The parsed inventory: a map of device_id -> tier.
+#[derive(Debug, Clone)]
+pub struct Inventory {
+    devices: HashMap<String, DeviceTier>,
+}
+
+impl Inventory {
+    /// Load and strictly parse the inventory from a YAML file.
+    ///
+    /// Enforces: regular file, mode `<= 0640`, no unknown fields, no duplicate
+    /// device ids, and valid tier values.
+    pub fn load(path: &Path) -> Result<Self, InventoryError> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| InventoryError::Read(path.display().to_string(), e.to_string()))?;
+        if !meta.is_file() {
+            return Err(InventoryError::NotRegularFile(path.display().to_string()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = meta.mode() & 0o7777;
+            if mode > MAX_INVENTORY_MODE {
+                return Err(InventoryError::ModeTooPermissive(
+                    path.display().to_string(),
+                    mode,
+                    MAX_INVENTORY_MODE,
+                ));
+            }
+        }
+
+        let bytes = std::fs::read(path)
+            .map_err(|e| InventoryError::Read(path.display().to_string(), e.to_string()))?;
+        Self::parse(&bytes)
+            .map_err(|e| InventoryError::Parse(path.display().to_string(), e.to_string()))
+    }
+
+    /// Strictly parse inventory YAML bytes.
+    ///
+    /// Uses `serde_yaml` with `deny_unknown_fields` so any unrecognized key is
+    /// rejected rather than silently ignored.
+    pub fn parse(bytes: &[u8]) -> Result<Self, InventoryError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawInventory {
+            devices: Vec<DeviceEntry>,
+        }
+
+        let raw: RawInventory = serde_yaml::from_slice(bytes)
+            .map_err(|e| InventoryError::Parse("<bytes>".to_string(), e.to_string()))?;
+
+        let mut devices = HashMap::new();
+        for entry in raw.devices {
+            if entry.id.is_empty() {
+                return Err(InventoryError::MissingField("id".to_string()));
+            }
+            let tier = match entry.tier {
+                0 => DeviceTier::Tier0,
+                1 => DeviceTier::Tier1,
+                2 => DeviceTier::Tier2,
+                other => {
+                    return Err(InventoryError::Parse(
+                        "<bytes>".to_string(),
+                        format!("invalid tier {other} for device '{}'", entry.id),
+                    ))
+                }
+            };
+            if devices.insert(entry.id.clone(), tier).is_some() {
+                return Err(InventoryError::DuplicateDevice(entry.id));
+            }
+        }
+        Ok(Self { devices })
+    }
+
+    /// Resolve the tier for a device id. Unknown devices are rejected.
+    pub fn tier_for(&self, device_id: &str) -> Result<DeviceTier, InventoryError> {
+        self.devices
+            .get(device_id)
+            .copied()
+            .ok_or_else(|| InventoryError::UnknownDevice(device_id.to_string()))
+    }
+
+    /// Number of devices in the inventory.
+    pub fn len(&self) -> usize {
+        self.devices.len()
+    }
+
+    /// Whether the inventory is empty.
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_inventory(dir: &std::path::Path, name: &str, contents: &str, mode: u32) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn parses_valid_inventory() {
+        let inv = Inventory::parse(
+            b"devices:\n  - id: prod-01\n    tier: 0\n  - id: dev-01\n    tier: 1\n",
+        )
+        .unwrap();
+        assert_eq!(inv.len(), 2);
+        assert_eq!(inv.tier_for("prod-01").unwrap(), DeviceTier::Tier0);
+        assert_eq!(inv.tier_for("dev-01").unwrap(), DeviceTier::Tier1);
+    }
+
+    #[test]
+    fn rejects_unknown_fields() {
+        let err = Inventory::parse(
+            b"devices:\n  - id: prod-01\n    tier: 0\n    bogus: true\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("bogus"));
+    }
+
+    #[test]
+    fn rejects_unknown_device() {
+        let inv = Inventory::parse(b"devices:\n  - id: prod-01\n    tier: 0\n").unwrap();
+        let err = inv.tier_for("ghost-99").unwrap_err();
+        assert!(matches!(err, InventoryError::UnknownDevice(_)));
+    }
+
+    #[test]
+    fn rejects_duplicate_device() {
+        let err = Inventory::parse(
+            b"devices:\n  - id: prod-01\n    tier: 0\n  - id: prod-01\n    tier: 1\n",
+        )
+        .unwrap_err();
+        assert!(matches!(err, InventoryError::DuplicateDevice(_)));
+    }
+
+    #[test]
+    fn rejects_invalid_tier() {
+        let err = Inventory::parse(b"devices:\n  - id: prod-01\n    tier: 9\n").unwrap_err();
+        assert!(err.to_string().contains("invalid tier"));
+    }
+
+    #[test]
+    fn rejects_missing_id() {
+        // A device entry with no `id` field fails strict deserialization.
+        let err = Inventory::parse(b"devices:\n  - tier: 0\n").unwrap_err();
+        assert!(matches!(err, InventoryError::Parse(..)));
+        // An empty `id` is rejected as a missing field.
+        let err = Inventory::parse(b"devices:\n  - id: \"\"\n    tier: 0\n").unwrap_err();
+        assert!(matches!(err, InventoryError::MissingField(_)));
+    }
+
+    #[test]
+    fn load_rejects_too_permissive_mode() {
+        let dir = std::env::temp_dir().join(format!("fw-inv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_inventory(&dir, "inv.yaml", "devices:\n  - id: prod-01\n    tier: 0\n", 0o666);
+        let err = Inventory::load(&path).unwrap_err();
+        assert!(matches!(err, InventoryError::ModeTooPermissive(..)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_accepts_0640() {
+        let dir = std::env::temp_dir().join(format!("fw-inv-test-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_inventory(&dir, "inv.yaml", "devices:\n  - id: prod-01\n    tier: 0\n", 0o640);
+        let inv = Inventory::load(&path).unwrap();
+        assert_eq!(inv.tier_for("prod-01").unwrap(), DeviceTier::Tier0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

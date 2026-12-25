@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 )
 
 // Channel is an approval delivery mechanism (Slack, PagerDuty, email, etc.).
@@ -31,9 +31,9 @@ type Channel interface {
 // Request is the data presented to the human operator.
 type Request struct {
 	ApprovalID  string
-	Actor       *guardv1.Actor
-	Action      *guardv1.Action
-	DeviceTier  guardv1.DeviceTier
+	Actor       *guardv2.Actor
+	Action      *guardv2.Action
+	DeviceID    string
 	Context     string
 	RequestHash string
 	ExpiresAt   time.Time
@@ -55,7 +55,7 @@ type Flow struct {
 // Result is the outcome of an approval flow.
 type Result struct {
 	Credential []byte
-	Response   *guardv1.ApproveResponse
+	Response   *guardv2.ApproveResponse
 	Error      error
 }
 
@@ -69,8 +69,8 @@ type Manager struct {
 
 // GuardClient is the subset of guardclient.Client used by the approval manager.
 type GuardClient interface {
-	RequestApproval(ctx context.Context, req *guardv1.RequestApprovalRequest) (*guardv1.RequestApprovalResponse, error)
-	Approve(ctx context.Context, req *guardv1.ApproveRequest) (*guardv1.ApproveResponse, error)
+	RequestApproval(ctx context.Context, req *guardv2.RequestApprovalRequest) (*guardv2.RequestApprovalResponse, error)
+	Approve(ctx context.Context, req *guardv2.ApproveRequest) (*guardv2.ApproveResponse, error)
 }
 
 // NewManager creates an approval manager.
@@ -97,8 +97,9 @@ func (m *Manager) RegisterChannel(ch Channel) error {
 }
 
 // Open starts an approval flow for the given action. It calls guardd to
-// create the flow, then delivers the request via the named channel.
-func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.Actor, action *guardv1.Action, tier guardv1.DeviceTier, contextMsg string) (*Flow, error) {
+// create the flow, then delivers the request via the named channel. guardd
+// resolves the device id to a tier from its own inventory.
+func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv2.Actor, action *guardv2.Action, deviceID string, contextMsg string) (*Flow, error) {
 	if m == nil || m.guard == nil {
 		return nil, errors.New("approval: nil manager or guard client")
 	}
@@ -110,17 +111,17 @@ func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.A
 	}
 
 	// Ask guardd to open the flow.
-	resp, err := m.guard.RequestApproval(ctx, &guardv1.RequestApprovalRequest{
-		Actor:      actor,
-		Action:     action,
-		DeviceTier: tier,
-		Context:    contextMsg,
+	resp, err := m.guard.RequestApproval(ctx, &guardv2.RequestApprovalRequest{
+		Actor:    actor,
+		Action:   action,
+		DeviceId: deviceID,
+		Context:  contextMsg,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("approval: guardd request: %w", err)
 	}
 	dec := resp.GetDecision()
-	if dec == nil || dec.Verdict != guardv1.Decision_VERDICT_NEEDS_APPROVAL {
+	if dec == nil || dec.Verdict != guardv2.Decision_VERDICT_NEEDS_APPROVAL {
 		return nil, fmt.Errorf("approval: guardd did not return NEEDS_APPROVAL: %v", dec)
 	}
 
@@ -136,7 +137,7 @@ func (m *Manager) Open(ctx context.Context, channelName string, actor *guardv1.A
 			ApprovalID:  dec.ApprovalId,
 			Actor:       actor,
 			Action:      action,
-			DeviceTier:  tier,
+			DeviceID:    deviceID,
 			Context:     contextMsg,
 			RequestHash: dec.RequestHash,
 			ExpiresAt:   expiresAt,
@@ -174,9 +175,9 @@ func (m *Manager) waitForChannel(ctx context.Context, flow *Flow, ch Channel) {
 	}
 
 	// Forward credential to guardd for verification.
-	resp, err := m.guard.Approve(ctx, &guardv1.ApproveRequest{
+	resp, err := m.guard.Approve(ctx, &guardv2.ApproveRequest{
 		ApprovalId: flow.ID,
-		Credential: &guardv1.ApprovalCredential{Token: cred},
+		Credential: &guardv2.ApprovalCredential{Token: cred},
 	})
 	flow.mu.Lock()
 	flow.Result = &Result{Credential: cred, Response: resp, Error: err}
@@ -186,7 +187,7 @@ func (m *Manager) waitForChannel(ctx context.Context, flow *Flow, ch Channel) {
 
 // Wait blocks until the flow completes or the context is cancelled. It returns
 // the guardd approval result (approved=true means the action may proceed).
-func (m *Manager) Wait(ctx context.Context, flow *Flow) (*guardv1.ApproveResponse, error) {
+func (m *Manager) Wait(ctx context.Context, flow *Flow) (*guardv2.ApproveResponse, error) {
 	if flow == nil {
 		return nil, errors.New("approval: nil flow")
 	}

@@ -4,7 +4,7 @@
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let protoc = protoc_bin_vendored::protoc_bin_path()?;
-    let proto_file = "../../proto/farwarden/guard/v1/guard.proto";
+    let proto_file = "../../proto/farwarden/guard/v2/guard.proto";
     let proto_dir = "../../proto";
 
     // Configure prost to use the vendored protoc.

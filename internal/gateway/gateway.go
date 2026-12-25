@@ -18,7 +18,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 	"github.com/wxm0394/Farwarden/internal/approval"
 	"github.com/wxm0394/Farwarden/internal/executors"
 	"github.com/wxm0394/Farwarden/internal/inventory"
@@ -38,9 +38,9 @@ type Gateway struct {
 
 // GuardClient is the subset of guardclient.Client used by the gateway.
 type GuardClient interface {
-	Decide(ctx context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error)
-	Append(ctx context.Context, req *guardv1.AppendRequest) (*guardv1.AppendResponse, error)
-	GetKillswitch(ctx context.Context, req *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error)
+	Decide(ctx context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error)
+	ReportExecution(ctx context.Context, req *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error)
+	GetKillswitch(ctx context.Context, req *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error)
 }
 
 // Options configures the gateway.
@@ -160,13 +160,3 @@ func argsMap(req *mcp.CallToolRequest) (map[string]any, error) {
 	return m, nil
 }
 
-// audit appends an audit record to guardd. Failures are logged but do not
-// block the action (the decision itself is authoritative).
-func (g *Gateway) audit(ctx context.Context, eventType, payload string) {
-	if _, err := g.guard.Append(ctx, &guardv1.AppendRequest{
-		EventType: eventType,
-		Payload:   payload,
-	}); err != nil {
-		g.logger.Warn("audit append failed", "event", eventType, "err", err)
-	}
-}

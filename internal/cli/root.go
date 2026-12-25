@@ -20,11 +20,12 @@ import (
 
 // Config holds the resolved CLI configuration.
 type Config struct {
-	SocketPath    string
-	InventoryPath string
-	RunbooksDir   string
-	SnapshotDir   string
-	LogLevel      string
+	SocketPath     string
+	AdminSocketPath string
+	InventoryPath  string
+	RunbooksDir    string
+	SnapshotDir    string
+	LogLevel       string
 }
 
 // NewRootCmd builds the root command with all subcommands.
@@ -42,6 +43,7 @@ entrypoint for operators.`,
 	}
 
 	root.PersistentFlags().StringVar(&cfg.SocketPath, "socket", cfg.SocketPath, "guardd Unix domain socket path")
+	root.PersistentFlags().StringVar(&cfg.AdminSocketPath, "admin-socket", cfg.AdminSocketPath, "guardd admin Unix domain socket path")
 	root.PersistentFlags().StringVar(&cfg.InventoryPath, "inventory", cfg.InventoryPath, "inventory YAML file")
 	root.PersistentFlags().StringVar(&cfg.RunbooksDir, "runbooks", cfg.RunbooksDir, "runbooks directory")
 	root.PersistentFlags().StringVar(&cfg.SnapshotDir, "snapshots", cfg.SnapshotDir, "snapshots directory")
@@ -55,6 +57,7 @@ entrypoint for operators.`,
 		newKillswitchCmd(cfg),
 		newGatewayCmd(cfg),
 		newPolicyCmd(cfg),
+		newApprovalCmd(cfg),
 	)
 
 	return root
@@ -87,6 +90,15 @@ func connectGuard(ctx context.Context, socket string) (*guardclient.Client, erro
 		return nil, fmt.Errorf("guardd socket path is required (--socket)")
 	}
 	return guardclient.New(ctx, guardclient.Options{Socket: socket})
+}
+
+// connectAdminGuard dials the guardd admin socket and returns a fail-closed
+// admin client. SetKillswitch is only reachable through this client.
+func connectAdminGuard(ctx context.Context, socket string) (*guardclient.AdminClient, error) {
+	if socket == "" {
+		return nil, fmt.Errorf("guardd admin socket path is required (--admin-socket)")
+	}
+	return guardclient.NewAdmin(ctx, guardclient.Options{Socket: socket})
 }
 
 // ExitCode maps a command error to a process exit code: an *ExitError

@@ -21,7 +21,9 @@ TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 
 SOCKET="$TMPDIR/guardd.sock"
+ADMIN_SOCKET="$TMPDIR/guardd-admin.sock"
 DATADIR="$TMPDIR/data"
+GUARDD_INVENTORY="$TMPDIR/guardd-inventory.yaml"
 mkdir -p "$DATADIR"
 
 echo "==> Building guardd (Rust)"
@@ -33,18 +35,40 @@ go build -o "$TMPDIR/farwarden" ./cmd/farwarden
 CLI="$TMPDIR/farwarden"
 
 echo "==> Starting guardd"
+# Generate an approval key file (32 random bytes, hex-encoded).
+APPROVAL_KEY="$TMPDIR/approval.key"
+head -c 32 /dev/urandom | xxd -p -c 64 > "$APPROVAL_KEY"
+chmod 600 "$APPROVAL_KEY"
+
+# guardd resolves device_id -> tier from its OWN inventory (Rust parser:
+# integer tier, only id/tier fields, mode <= 0640). The CLI uses a separate
+# Go-format inventory (string tier, name/address) for its own device checks.
+GUARDD_INVENTORY="$TMPDIR/guardd-inventory.yaml"
+cat > "$GUARDD_INVENTORY" <<'EOF'
+devices:
+  - id: prod-01
+    tier: 0
+  - id: ephemeral-01
+    tier: 2
+EOF
+chmod 640 "$GUARDD_INVENTORY"
+
 "$GUARDD" \
     --socket "$SOCKET" \
+    --admin-socket "$ADMIN_SOCKET" \
     --data-dir "$DATADIR" \
+    --inventory "$GUARDD_INVENTORY" \
     --allowed-uid "$(id -u)" \
+    --admin-uid "$(id -u)" \
+    --approval-key-file "$APPROVAL_KEY" \
     --approval-ttl 1800 \
     --log-level info &
 GUARDD_PID=$!
 trap 'kill "$GUARDD_PID" 2>/dev/null || true; rm -rf "$TMPDIR"' EXIT
 
-# Wait for the socket to appear.
+# Wait for the sockets to appear.
 for i in $(seq 1 50); do
-    if [ -S "$SOCKET" ]; then
+    if [ -S "$SOCKET" ] && [ -S "$ADMIN_SOCKET" ]; then
         break
     fi
     sleep 0.1
@@ -53,7 +77,12 @@ if [ ! -S "$SOCKET" ]; then
     echo "FAIL: guardd socket did not appear" >&2
     exit 1
 fi
+if [ ! -S "$ADMIN_SOCKET" ]; then
+    echo "FAIL: guardd admin socket did not appear" >&2
+    exit 1
+fi
 echo "    guardd socket ready: $SOCKET"
+echo "    guardd admin socket ready: $ADMIN_SOCKET"
 
 echo "==> Checking killswitch (default disabled)"
 KS=$("$CLI" --socket "$SOCKET" killswitch get)
@@ -182,7 +211,7 @@ if echo "$RUN" | grep -q "dry-run" || echo "$RUN" | grep -q "step"; then
 fi
 
 echo "==> Test 4: FORBIDDEN action via policy decide -> DENY"
-DECIDE=$("$CLI" --socket "$SOCKET" policy decide "data:delete" tier0)
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "data:delete" prod-01)
 echo "    $DECIDE"
 if ! echo "$DECIDE" | grep -q "VERDICT_DENY"; then
     echo "FAIL: FORBIDDEN action should be DENY" >&2
@@ -194,7 +223,7 @@ if ! echo "$DECIDE" | grep -q "RISK_LEVEL_FORBIDDEN"; then
 fi
 
 echo "==> Test 5: policy decide for read-only action on tier0 -> ALLOW"
-DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:disk_usage" tier0)
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:disk_usage" prod-01)
 echo "    $DECIDE"
 if ! echo "$DECIDE" | grep -q "VERDICT_ALLOW"; then
     echo "FAIL: read-only action on tier0 should be ALLOW" >&2
@@ -206,7 +235,7 @@ if ! echo "$DECIDE" | grep -q "RISK_LEVEL_READ_ONLY"; then
 fi
 
 echo "==> Test 6: policy decide for HIGH action on tier0 -> NEEDS_APPROVAL"
-DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:deploy_release" tier0)
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:deploy_release" prod-01)
 echo "    $DECIDE"
 if ! echo "$DECIDE" | grep -q "VERDICT_NEEDS_APPROVAL"; then
     echo "FAIL: HIGH action on tier0 should be NEEDS_APPROVAL" >&2
@@ -218,7 +247,7 @@ if ! echo "$DECIDE" | grep -q "RISK_LEVEL_HIGH"; then
 fi
 
 echo "==> Test 7: policy decide for MEDIUM action on tier0 -> NEEDS_APPROVAL"
-DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:restart_service" tier0)
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:restart_service" prod-01)
 echo "    $DECIDE"
 if ! echo "$DECIDE" | grep -q "VERDICT_NEEDS_APPROVAL"; then
     echo "FAIL: MEDIUM action on tier0 should be NEEDS_APPROVAL" >&2
@@ -230,7 +259,7 @@ if ! echo "$DECIDE" | grep -q "RISK_LEVEL_MEDIUM"; then
 fi
 
 echo "==> Test 8: policy decide for MEDIUM action on tier2 -> ALLOW"
-DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:restart_service" tier2)
+DECIDE=$("$CLI" --socket "$SOCKET" policy decide "runbook:restart_service" ephemeral-01)
 echo "    $DECIDE"
 if ! echo "$DECIDE" | grep -q "VERDICT_ALLOW"; then
     echo "FAIL: MEDIUM action on tier2 should be ALLOW" >&2
@@ -245,8 +274,8 @@ if ! echo "$VERIFY" | grep -q "valid=true"; then
     exit 1
 fi
 
-echo "==> Setting killswitch"
-KS=$("$CLI" --socket "$SOCKET" killswitch set true "smoke test")
+echo "==> Setting killswitch (via admin socket)"
+KS=$("$CLI" --socket "$SOCKET" --admin-socket "$ADMIN_SOCKET" killswitch set true "smoke test")
 echo "    $KS"
 if ! echo "$KS" | grep -q "enabled=true"; then
     echo "FAIL: killswitch should be enabled" >&2
@@ -289,6 +318,81 @@ fi
 # Verify no step execution output
 if echo "$RUN" | grep -q "dry-run" || echo "$RUN" | grep -q "step"; then
     echo "FAIL: steps should not be executed when killswitch blocks" >&2
+    exit 1
+fi
+
+echo "==> Test 10: approval sign credential accepted by real guardd"
+# Disable the killswitch first so the HIGH action can reach NEEDS_APPROVAL.
+KS=$("$CLI" --socket "$SOCKET" --admin-socket "$ADMIN_SOCKET" killswitch set false "smoke test")
+echo "    $KS"
+
+# Open a real approval flow with guardd via the RequestApproval RPC. This
+# returns a live approval_id and request_hash (unlike `runbook run`, which
+# only performs a dry Decide and returns empty values).
+REQ=$("$CLI" --socket "$SOCKET" approval request \
+    --action "runbook:deploy_release" \
+    --device-id "prod-01" \
+    --context "smoke test approval")
+echo "    $REQ"
+if ! echo "$REQ" | grep -q "approval_id="; then
+    echo "FAIL: approval request did not return an approval_id" >&2
+    echo "    output: $REQ" >&2
+    exit 1
+fi
+
+# Extract the approval id and request hash.
+APPROVAL_ID=$(echo "$REQ" | sed -n 's/.*approval_id=\([a-zA-Z0-9_-]*\).*/\1/p' | head -1)
+REQUEST_HASH=$(echo "$REQ" | sed -n 's/.*request_hash=\([a-f0-9]*\).*/\1/p' | head -1)
+if [ -z "$APPROVAL_ID" ] || [ -z "$REQUEST_HASH" ]; then
+    echo "FAIL: could not extract approval_id/request_hash from approval request output" >&2
+    echo "    output: $REQ" >&2
+    exit 1
+fi
+echo "    approval_id: $APPROVAL_ID"
+echo "    request_hash: $REQUEST_HASH"
+
+# Compute the credential with the CLI approval sign command.
+CRED=$("$CLI" approval sign \
+    --key-file "$APPROVAL_KEY" \
+    --approval-id "$APPROVAL_ID" \
+    --request-hash "$REQUEST_HASH")
+echo "    credential: $CRED"
+if [ -z "$CRED" ]; then
+    echo "FAIL: approval sign produced empty credential" >&2
+    exit 1
+fi
+
+# Submit the credential to guardd via the Approve RPC. guardd is the sole
+# verifier; it checks the HMAC, the approval id, the request hash, and
+# single-use semantics. A forged or wrong credential is rejected.
+APPROVE=$("$CLI" --socket "$SOCKET" approval approve \
+    --approval-id "$APPROVAL_ID" \
+    --credential "$CRED")
+echo "    $APPROVE"
+if ! echo "$APPROVE" | grep -q "approved=true"; then
+    echo "FAIL: guardd rejected the CLI-computed credential" >&2
+    echo "    output: $APPROVE" >&2
+    exit 1
+fi
+
+# The approval is single-use: re-submitting the same credential must fail.
+set +e
+REAPPROVE=$("$CLI" --socket "$SOCKET" approval approve \
+    --approval-id "$APPROVAL_ID" \
+    --credential "$CRED")
+REAPPROVE_EXIT=$?
+set -e
+echo "    re-approve: $REAPPROVE (exit $REAPPROVE_EXIT)"
+if [ "$REAPPROVE_EXIT" -eq 0 ]; then
+    echo "FAIL: single-use approval was accepted twice" >&2
+    exit 1
+fi
+
+# Verify the audit chain remains valid after the approval.
+VERIFY=$("$CLI" --socket "$SOCKET" audit verify)
+echo "    $VERIFY"
+if ! echo "$VERIFY" | grep -q "valid=true"; then
+    echo "FAIL: audit chain should verify after approval" >&2
     exit 1
 fi
 

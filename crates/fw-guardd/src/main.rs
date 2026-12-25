@@ -1,18 +1,31 @@
 //! `farwarden-guardd` — the trusted core daemon.
 //!
-//! This binary runs the gRPC service over a local Unix domain socket with
-//! mode `0600`. It verifies the peer UID via `SO_PEERCRED` on every
-//! connection. The audit database and killswitch state are persisted to disk
-//! in the configured data directory.
+//! This binary runs the gRPC service over two local Unix domain sockets:
+//!
+//! - **Gateway socket** (`--socket`, mode `0600`/`0660`): serves the
+//!   `GuardService` (Decide, RequestApproval, Approve, IssueCredential,
+//!   ReportExecution, VerifyChain, GetKillswitch). Only the gateway UID
+//!   (`--allowed-uid`) may connect.
+//! - **Admin socket** (`--admin-socket`, mode `0600`): serves the
+//!   `AdminService` (SetKillswitch only). Only the admin UID (`--admin-uid`)
+//!   may connect.
+//!
+//! Peer UIDs are verified via `SO_PEERCRED` on every connection. The audit
+//! database and killswitch state are persisted to disk in the configured data
+//! directory. The device inventory (`--inventory`) is loaded strictly and is
+//! the sole authority for device -> tier resolution.
 
 #![forbid(unsafe_code)]
 
 use clap::Parser;
 use fw_guardd::{
-    approval::parse_approval_key, peer::verify_peer_uid, server::GuardService, AuditStore,
-    KillswitchStore,
+    approval::parse_approval_key,
+    inventory::Inventory,
+    peer::verify_peer_uid,
+    server::{AdminService, GuardService},
+    AuditStore, KillswitchStore,
 };
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use tonic::transport::Server;
@@ -25,7 +38,7 @@ use tracing::{error, info, warn};
     about = "Farwarden trusted core daemon"
 )]
 struct Args {
-    /// Unix domain socket path.
+    /// Unix domain socket path (gateway service).
     #[arg(
         long,
         default_value = "/run/farwarden/guardd.sock",
@@ -37,6 +50,14 @@ struct Args {
     #[arg(long, default_value = "0600", env = "GUARDD_SOCKET_MODE")]
     socket_mode: String,
 
+    /// Unix domain socket path for the admin service (SetKillswitch only).
+    #[arg(
+        long,
+        default_value = "/run/farwarden/guardd-admin.sock",
+        env = "GUARDD_ADMIN_SOCKET"
+    )]
+    admin_socket: PathBuf,
+
     /// Data directory for audit DB and killswitch state.
     #[arg(
         long,
@@ -45,9 +66,17 @@ struct Args {
     )]
     data_dir: PathBuf,
 
-    /// UID of the gateway process (allowed to connect).
-    #[arg(long, default_value_t = 1000, env = "GUARDD_ALLOWED_UID")]
+    /// Path to the device inventory YAML (required).
+    #[arg(long, env = "GUARDD_INVENTORY")]
+    inventory: PathBuf,
+
+    /// UID of the gateway process (allowed to connect). Required.
+    #[arg(long, env = "GUARDD_ALLOWED_UID")]
     allowed_uid: u32,
+
+    /// UID of the admin process (allowed to connect to the admin socket). Required.
+    #[arg(long, env = "GUARDD_ADMIN_UID")]
+    admin_uid: u32,
 
     /// Approval TTL in seconds.
     #[arg(long, default_value_t = 300, env = "GUARDD_APPROVAL_TTL")]
@@ -77,6 +106,40 @@ fn parse_socket_mode(mode: &str) -> Result<u32, String> {
     }
 }
 
+/// Validate the approval key file before use.
+///
+/// Enforces the startup checks from the security requirements:
+/// - the file must be a regular file (not a symlink, device, etc.),
+/// - the file owner must equal the effective UID of the daemon,
+/// - the file mode must not grant any group/other permission
+///   (`mode & 0o077 == 0`).
+fn check_approval_key_file(path: &PathBuf) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("failed to stat approval key file {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "approval key file {} is not a regular file",
+            path.display()
+        ));
+    }
+    let euid = nix::unistd::geteuid().as_raw();
+    if meta.uid() != euid {
+        return Err(format!(
+            "approval key file {} owner {} does not match effective UID {euid}",
+            path.display(),
+            meta.uid()
+        ));
+    }
+    let mode = meta.mode() & 0o7777;
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "approval key file {} mode {mode:04o} grants group/other permissions (must be 0600 or stricter)",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Build a tracing `EnvFilter` from an optional env value and a CLI level.
 /// Pure function: does not read the global environment or initialize tracing.
 /// Falls back to "info" when neither input produces a valid filter, so an
@@ -103,6 +166,28 @@ fn init_logging(level: &str) {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
+/// Bind a Unix socket, removing any stale socket file first, and set its mode.
+fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
+    if path.exists() {
+        std::fs::remove_file(path)
+            .map_err(|e| format!("failed to remove stale socket {}: {e}", path.display()))?;
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create socket parent directory {}: {e}", parent.display()))?;
+    }
+    let listener = UnixListener::bind(path)
+        .map_err(|e| format!("failed to bind Unix socket {}: {e}", path.display()))?;
+    let mut perms = std::fs::metadata(path)
+        .map_err(|e| format!("failed to stat socket {}: {e}", path.display()))?
+        .permissions();
+    perms.set_mode(mode);
+    std::fs::set_permissions(path, perms)
+        .map_err(|e| format!("failed to set socket permissions on {}: {e}", path.display()))?;
+    info!("listening on {} (mode {:04o})", path.display(), mode);
+    Ok(listener)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -119,6 +204,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.data_dir.display()
         )
     })?;
+
+    // Load the device inventory strictly (regular file, mode <= 0640, no
+    // unknown fields, no unknown devices at decision time).
+    let inventory = Inventory::load(&args.inventory).map_err(|e| {
+        format!(
+            "failed to load inventory {}: {e}",
+            args.inventory.display()
+        )
+    })?;
+    info!(
+        "loaded inventory {} ({} devices)",
+        args.inventory.display(),
+        inventory.len()
+    );
 
     // Open audit store.
     let audit_path = args.data_dir.join("audit.db");
@@ -148,11 +247,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     info!("killswitch store opened at {}", ks_path.display());
 
-    // Build the service.
-    let mut service = GuardService::new(audit, killswitch, args.allowed_uid, args.approval_ttl)
-        .map_err(|e| format!("failed to create policy engine: {e}"))?;
+    // Build the gateway service.
+    let mut service = GuardService::new(
+        audit,
+        killswitch,
+        inventory,
+        args.allowed_uid,
+        args.approval_ttl,
+    )
+    .map_err(|e| format!("failed to create policy engine: {e}"))?;
 
     if let Some(key_path) = &args.approval_key_file {
+        // Startup checks: regular file, owner == euid, mode & 0o077 == 0.
+        check_approval_key_file(key_path)?;
         let raw = std::fs::read(key_path).map_err(|e| {
             format!(
                 "failed to read approval key file {}: {e}",
@@ -172,92 +279,104 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         warn!("no --approval-key-file configured; approval requests will fail closed");
     }
 
-    // Prepare the socket.
-    if args.socket.exists() {
-        std::fs::remove_file(&args.socket).map_err(|e| {
-            format!(
-                "failed to remove stale socket {}: {e}",
-                args.socket.display()
-            )
-        })?;
-    }
-    if let Some(parent) = args.socket.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "failed to create socket parent directory {}: {e}",
-                parent.display()
-            )
-        })?;
-    }
-    let listener = UnixListener::bind(&args.socket)
-        .map_err(|e| format!("failed to bind Unix socket {}: {e}", args.socket.display()))?;
-    // Set socket permissions (0600 or 0660).
-    let mut perms = std::fs::metadata(&args.socket)
-        .map_err(|e| format!("failed to stat socket {}: {e}", args.socket.display()))?
-        .permissions();
-    perms.set_mode(socket_mode);
-    std::fs::set_permissions(&args.socket, perms).map_err(|e| {
-        format!(
-            "failed to set socket permissions on {}: {e}",
-            args.socket.display()
-        )
-    })?;
-    info!(
-        "listening on {} (mode {:04o})",
-        args.socket.display(),
-        socket_mode
-    );
+    // Build the admin service sharing the audit store and killswitch.
+    let admin_service = AdminService::new(service.audit_arc(), service.killswitch_arc());
 
-    // tokio's UnixListener::from_std requires the socket to be non-blocking.
-    // Without this, from_std panics on tokio 1.54.x.
-    listener.set_nonblocking(true).map_err(|e| {
+    // Prepare the gateway socket.
+    let gateway_listener = bind_socket(&args.socket, socket_mode)?;
+    gateway_listener.set_nonblocking(true).map_err(|e| {
         format!(
             "failed to set socket {} non-blocking: {e}",
             args.socket.display()
         )
     })?;
-
-    // Convert the std listener to a tokio listener.
-    let listener = tokio::net::UnixListener::from_std(listener).map_err(|e| {
+    let gateway_listener = tokio::net::UnixListener::from_std(gateway_listener).map_err(|e| {
         format!(
             "failed to convert socket {} to tokio listener: {e}",
             args.socket.display()
         )
     })?;
 
-    // Build the tonic server with a custom incoming stream that verifies
-    // the peer UID on every connection.
-    let allowed_uid = args.allowed_uid;
-    let incoming = async_stream::stream! {
-        loop {
-            match listener.accept().await {
-                Ok((stream, _addr)) => {
-                    // Verify peer UID before accepting the connection.
-                    match verify_peer_uid(&stream, allowed_uid) {
-                        Ok(peer_uid) => {
-                            info!("accepted connection from UID {}", peer_uid);
-                            yield Ok(stream);
+    // Prepare the admin socket (mode 0600, admin UID only).
+    let admin_listener = bind_socket(&args.admin_socket, 0o600)?;
+    admin_listener.set_nonblocking(true).map_err(|e| {
+        format!(
+            "failed to set socket {} non-blocking: {e}",
+            args.admin_socket.display()
+        )
+    })?;
+    let admin_listener = tokio::net::UnixListener::from_std(admin_listener).map_err(|e| {
+        format!(
+            "failed to convert socket {} to tokio listener: {e}",
+            args.admin_socket.display()
+        )
+    })?;
+
+    // Build the tonic servers with custom incoming streams that verify the
+    // peer UID on every connection.
+    let gateway_svc =
+        fw_guardd::guard::guard_service_server::GuardServiceServer::new(service);
+    let admin_svc = fw_guardd::guard::admin_service_server::AdminServiceServer::new(admin_service);
+
+    // Run both servers concurrently. Each incoming stream verifies the peer
+    // UID via SO_PEERCRED before yielding the connection.
+    let gateway_task = {
+        let allowed_uid = args.allowed_uid;
+        Server::builder()
+            .add_service(gateway_svc)
+            .serve_with_incoming(async_stream::stream! {
+                loop {
+                    match gateway_listener.accept().await {
+                        Ok((stream, _addr)) => {
+                            match verify_peer_uid(&stream, allowed_uid) {
+                                Ok(peer_uid) => {
+                                    info!("accepted connection from UID {}", peer_uid);
+                                    yield Ok(stream);
+                                }
+                                Err(e) => {
+                                    warn!("rejected connection: {}", e);
+                                }
+                            }
                         }
                         Err(e) => {
-                            warn!("rejected connection: {}", e);
-                            // Drop the connection.
+                            error!("accept error: {}", e);
+                            yield Err(e);
                         }
                     }
                 }
-                Err(e) => {
-                    error!("accept error: {}", e);
-                    yield Err(e);
+            })
+    };
+    let admin_task = {
+        let allowed_uid = args.admin_uid;
+        Server::builder()
+            .add_service(admin_svc)
+            .serve_with_incoming(async_stream::stream! {
+                loop {
+                    match admin_listener.accept().await {
+                        Ok((stream, _addr)) => {
+                            match verify_peer_uid(&stream, allowed_uid) {
+                                Ok(peer_uid) => {
+                                    info!("accepted admin connection from UID {}", peer_uid);
+                                    yield Ok(stream);
+                                }
+                                Err(e) => {
+                                    warn!("rejected admin connection: {}", e);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            error!("admin accept error: {}", e);
+                            yield Err(e);
+                        }
+                    }
                 }
-            }
-        }
+            })
     };
 
-    // Run the server.
-    let svc = fw_guardd::guard::guard_service_server::GuardServiceServer::new(service);
-    Server::builder()
-        .add_service(svc)
-        .serve_with_incoming(incoming)
-        .await?;
+    tokio::select! {
+        r = gateway_task => r?,
+        r = admin_task => r?,
+    }
 
     Ok(())
 }
@@ -301,51 +420,65 @@ mod tests {
     }
 
     // --- build_filter pure function tests ---
-    //
-    // These assert on the filter's rendered string (EnvFilter::to_string) so
-    // they verify the actual fallback behaviour, not just that no panic occurs.
 
     #[test]
     fn build_filter_both_valid() {
-        // env="debug" takes priority over level="info".
         let filter = build_filter(Some("debug"), "info");
         assert_eq!(filter.to_string(), "debug");
     }
 
     #[test]
     fn build_filter_env_invalid() {
-        // env invalid, fall back to level="debug".
         let filter = build_filter(Some("==="), "debug");
         assert_eq!(filter.to_string(), "debug");
     }
 
     #[test]
     fn build_filter_level_invalid() {
-        // level invalid, fall back to env="debug".
         let filter = build_filter(Some("debug"), "###");
         assert_eq!(filter.to_string(), "debug");
     }
 
     #[test]
     fn build_filter_both_invalid() {
-        // both invalid, fall back to "info".
         let filter = build_filter(Some("==="), "###");
         assert_eq!(filter.to_string(), "info");
     }
 
     // --- clap env var tests (serialized via TEST_ENV_MUTEX) ---
+    //
+    // `--inventory`, `--allowed-uid`, and `--admin-uid` are required (no
+    // defaults), so every parse in these tests supplies them explicitly.
 
-    // Verifies that the clap args read their values from the GUARDD_* / RUST_LOG
-    // environment variables, so the Dockerfile and docker-compose env settings
-    // actually take effect. Each test sets the env var, parses with no CLI
-    // flags, and asserts the parsed value matches.
+    /// Required args that every parse must include.
+    const REQUIRED: &[&str] = &[
+        "--inventory",
+        "/tmp/inv.yaml",
+        "--allowed-uid",
+        "1000",
+        "--admin-uid",
+        "1001",
+    ];
+
     #[test]
     fn env_vars_are_read_for_socket() {
         let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_SOCKET");
         g.set("/tmp/env-test/guardd.sock");
-        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        let args = Args::try_parse_from(["farwarden-guardd"].iter().chain(REQUIRED)).unwrap();
         assert_eq!(args.socket, PathBuf::from("/tmp/env-test/guardd.sock"));
+    }
+
+    #[test]
+    fn env_vars_are_read_for_admin_socket() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_ADMIN_SOCKET");
+        g.set("/tmp/env-test/guardd-admin.sock");
+        let args = Args::try_parse_from(["farwarden-guardd"].iter().chain(REQUIRED)).unwrap();
+        assert_eq!(
+            args.admin_socket,
+            PathBuf::from("/tmp/env-test/guardd-admin.sock")
+        );
     }
 
     #[test]
@@ -353,8 +486,21 @@ mod tests {
         let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_DATA_DIR");
         g.set("/tmp/env-test/data");
-        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        let args = Args::try_parse_from(["farwarden-guardd"].iter().chain(REQUIRED)).unwrap();
         assert_eq!(args.data_dir, PathBuf::from("/tmp/env-test/data"));
+    }
+
+    #[test]
+    fn env_vars_are_read_for_inventory() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_INVENTORY");
+        g.set("/etc/farwarden/inventory.yaml");
+        // Do not pass --inventory on the CLI so the env var is read.
+        let args = Args::try_parse_from(
+            ["farwarden-guardd", "--allowed-uid", "1000", "--admin-uid", "1001"],
+        )
+        .unwrap();
+        assert_eq!(args.inventory, PathBuf::from("/etc/farwarden/inventory.yaml"));
     }
 
     #[test]
@@ -362,8 +508,25 @@ mod tests {
         let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_ALLOWED_UID");
         g.set("4242");
-        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        // Do not pass --allowed-uid on the CLI so the env var is read.
+        let args = Args::try_parse_from(
+            ["farwarden-guardd", "--inventory", "/tmp/inv.yaml", "--admin-uid", "1001"],
+        )
+        .unwrap();
         assert_eq!(args.allowed_uid, 4242);
+    }
+
+    #[test]
+    fn env_vars_are_read_for_admin_uid() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_ADMIN_UID");
+        g.set("4243");
+        // Do not pass --admin-uid on the CLI so the env var is read.
+        let args = Args::try_parse_from(
+            ["farwarden-guardd", "--inventory", "/tmp/inv.yaml", "--allowed-uid", "1000"],
+        )
+        .unwrap();
+        assert_eq!(args.admin_uid, 4243);
     }
 
     #[test]
@@ -371,7 +534,7 @@ mod tests {
         let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_APPROVAL_TTL");
         g.set("900");
-        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        let args = Args::try_parse_from(["farwarden-guardd"].iter().chain(REQUIRED)).unwrap();
         assert_eq!(args.approval_ttl, 900);
     }
 
@@ -380,7 +543,7 @@ mod tests {
         let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("RUST_LOG");
         g.set("debug");
-        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        let args = Args::try_parse_from(["farwarden-guardd"].iter().chain(REQUIRED)).unwrap();
         assert_eq!(args.log_level, "debug");
     }
 
@@ -390,9 +553,12 @@ mod tests {
         let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let g = EnvVarGuard::new("GUARDD_SOCKET");
         g.set("/tmp/env-test/guardd.sock");
-        let args =
-            Args::try_parse_from(["farwarden-guardd", "--socket", "/tmp/cli-test/guardd.sock"])
-                .unwrap();
+        let args = Args::try_parse_from(
+            ["farwarden-guardd", "--socket", "/tmp/cli-test/guardd.sock"]
+                .iter()
+                .chain(REQUIRED),
+        )
+        .unwrap();
         assert_eq!(args.socket, PathBuf::from("/tmp/cli-test/guardd.sock"));
     }
 
@@ -415,11 +581,59 @@ mod tests {
         g_mode.set("0660");
         let g_key = EnvVarGuard::new("GUARDD_APPROVAL_KEY_FILE");
         g_key.set("/etc/farwarden/guardd-approval.key");
-        let args = Args::try_parse_from(["farwarden-guardd"]).unwrap();
+        let args = Args::try_parse_from(["farwarden-guardd"].iter().chain(REQUIRED)).unwrap();
         assert_eq!(args.socket_mode, "0660");
         assert_eq!(
             args.approval_key_file,
             Some(PathBuf::from("/etc/farwarden/guardd-approval.key"))
         );
+    }
+
+    // --- approval key file startup checks ---
+
+    #[test]
+    fn approval_key_file_must_be_regular_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "fw-guardd-key-{}-regular",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("not-a-file");
+        // Create a directory at the path: metadata succeeds but is_file() is false.
+        std::fs::create_dir(&path).unwrap();
+        let err = check_approval_key_file(&path).unwrap_err();
+        assert!(err.contains("not a regular file"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approval_key_file_rejects_group_or_other_permissions() {
+        let dir = std::env::temp_dir().join(format!(
+            "fw-guardd-key-{}-perms",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("key");
+        std::fs::write(&path, b"0123456789abcdef0123456789abcdef").unwrap();
+        // 0644 grants group/other read.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = check_approval_key_file(&path).unwrap_err();
+        assert!(err.contains("group/other"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approval_key_file_accepts_0600() {
+        let dir = std::env::temp_dir().join(format!(
+            "fw-guardd-key-{}-ok",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("key");
+        std::fs::write(&path, b"0123456789abcdef0123456789abcdef").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // Owner is the current euid, so this should pass.
+        check_approval_key_file(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
