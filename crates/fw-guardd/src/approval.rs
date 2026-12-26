@@ -90,6 +90,8 @@ pub struct ApprovalFlow {
     pub request_hash: String,
     /// Canonical action name this approval is scoped to (empty if opened unscoped).
     pub action_name: String,
+    /// Canonical device id this approval is bound to (empty if opened unscoped).
+    pub device_id: String,
     /// Proto DeviceTier integer this approval is scoped to.
     pub device_tier: i32,
     /// Unix timestamp (seconds) when the flow was created.
@@ -136,8 +138,8 @@ fn append_len_prefixed(buf: &mut Vec<u8>, data: &[u8]) {
 
 /// HMAC-SHA256 computed with the `hmac` crate (Req6).
 fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key)
-        .expect("HMAC accepts keys of any length");
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts keys of any length");
     mac.update(message);
     mac.finalize().into_bytes().into()
 }
@@ -227,10 +229,10 @@ impl ApprovalStateMachine {
     /// the error without panicking. Prefer [`ApprovalStateMachine::try_open_scoped`]
     /// when the caller needs to distinguish the cap condition.
     pub fn open(&mut self, request_hash: &str, ttl_seconds: u64) -> ApprovalFlow {
-        self.open_scoped(request_hash, "", 0, ttl_seconds)
+        self.open_scoped(request_hash, "", "", 0, ttl_seconds)
     }
 
-    /// Open a new approval flow bound to a specific action and device tier.
+    /// Open a new approval flow bound to a specific action, device id, and device tier.
     ///
     /// Prunes expired flows first, then enforces the pending cap
     /// [`MAX_PENDING_APPROVALS`]. The id is a 128-bit random value from the OS
@@ -243,10 +245,17 @@ impl ApprovalStateMachine {
         &mut self,
         request_hash: &str,
         action_name: &str,
+        device_id: &str,
         device_tier: i32,
         ttl_seconds: u64,
     ) -> ApprovalFlow {
-        match self.try_open_scoped(request_hash, action_name, device_tier, ttl_seconds) {
+        match self.try_open_scoped(
+            request_hash,
+            action_name,
+            device_id,
+            device_tier,
+            ttl_seconds,
+        ) {
             Ok(flow) => flow,
             Err(ApprovalError::TooManyPending(_)) => {
                 // Sentinel flow that is immediately rejected; the server layer
@@ -255,6 +264,7 @@ impl ApprovalStateMachine {
                     id: random_approval_id(),
                     request_hash: request_hash.to_string(),
                     action_name: action_name.to_string(),
+                    device_id: device_id.to_string(),
                     device_tier,
                     created_at: now_secs(),
                     expires_at: 0,
@@ -267,6 +277,7 @@ impl ApprovalStateMachine {
                     id: random_approval_id(),
                     request_hash: request_hash.to_string(),
                     action_name: action_name.to_string(),
+                    device_id: device_id.to_string(),
                     device_tier,
                     created_at: now_secs(),
                     expires_at: 0,
@@ -284,6 +295,7 @@ impl ApprovalStateMachine {
         &mut self,
         request_hash: &str,
         action_name: &str,
+        device_id: &str,
         device_tier: i32,
         ttl_seconds: u64,
     ) -> Result<ApprovalFlow, ApprovalError> {
@@ -304,6 +316,7 @@ impl ApprovalStateMachine {
             id,
             request_hash: request_hash.to_string(),
             action_name: action_name.to_string(),
+            device_id: device_id.to_string(),
             device_tier,
             created_at: now,
             expires_at: now.saturating_add(i64::try_from(ttl_seconds).unwrap_or(i64::MAX)),
@@ -315,8 +328,7 @@ impl ApprovalStateMachine {
 
     /// Remove expired flows from the store (Req4 expiry cleanup).
     fn prune_expired(&mut self, now: i64) {
-        self.flows
-            .retain(|_, f| f.status == ApprovalStatus::Pending && !f.is_expired_at(now));
+        self.flows.retain(|_, f| !f.is_expired_at(now));
     }
 
     /// Attempt to approve a flow with the given credential (no nonce).
@@ -416,6 +428,19 @@ impl ApprovalStateMachine {
         Ok(flow.clone())
     }
 
+    /// Unconsume a flow (rollback when credential issuance fails after consumption).
+    pub fn unconsume(&mut self, approval_id: &str) -> Result<ApprovalFlow, ApprovalError> {
+        let flow = self
+            .flows
+            .get_mut(approval_id)
+            .ok_or_else(|| ApprovalError::NotFound(approval_id.to_string()))?;
+        if flow.status != ApprovalStatus::Consumed {
+            return Err(ApprovalError::AlreadyConsumed(approval_id.to_string()));
+        }
+        flow.status = ApprovalStatus::Approved;
+        Ok(flow.clone())
+    }
+
     /// Look up a flow by id.
     pub fn get(&self, approval_id: &str) -> Option<&ApprovalFlow> {
         self.flows.get(approval_id)
@@ -445,9 +470,7 @@ mod tests {
     fn verifier_without_key_fails_closed() {
         let mut sm = ApprovalStateMachine::new();
         let flow = sm.open("hash", 60);
-        let err = sm
-            .approve(&flow.id, &[0u8; 32], now_secs())
-            .unwrap_err();
+        let err = sm.approve(&flow.id, &[0u8; 32], now_secs()).unwrap_err();
         assert_eq!(err, ApprovalError::VerifierNotConfigured);
     }
 
@@ -566,10 +589,7 @@ mod tests {
             parse_approval_key(hex_key.as_bytes()).unwrap(),
             vec![0x11u8; 32]
         );
-        assert_eq!(
-            parse_approval_key(&[0x22u8; 32]).unwrap(),
-            vec![0x22u8; 32]
-        );
+        assert_eq!(parse_approval_key(&[0x22u8; 32]).unwrap(), vec![0x22u8; 32]);
     }
 
     #[test]
@@ -620,9 +640,7 @@ mod tests {
         for i in 0..MAX_PENDING_APPROVALS {
             sm.open(&format!("hash-{i}"), 60);
         }
-        let err = sm
-            .try_open_scoped("hash-over", "", 0, 60)
-            .unwrap_err();
+        let err = sm.try_open_scoped("hash-over", "", "", 0, 60).unwrap_err();
         assert_eq!(err, ApprovalError::TooManyPending(MAX_PENDING_APPROVALS));
     }
 

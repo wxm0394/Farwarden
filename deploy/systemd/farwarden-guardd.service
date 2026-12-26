@@ -38,7 +38,11 @@ StateDirectoryMode=0700
 
 ExecStart=/usr/local/bin/farwarden-guardd \
     --socket /run/farwarden/guardd.sock \
+    --admin-socket /run/farwarden/guardd-admin.sock \
     --socket-mode 0660 \
+    --inventory /etc/farwarden/guardd-inventory.yaml \
+    --allowed-uid 1000 \
+    --admin-uid 1000 \
     --data-dir /var/lib/farwarden-guardd \
     --approval-ttl 1800 \
     --log-level info

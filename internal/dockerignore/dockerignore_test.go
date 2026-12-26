@@ -113,8 +113,11 @@ func dockerfileCopyPaths(t *testing.T, dockerfile string) []string {
 		if len(fields) < 2 {
 			continue
 		}
-		// The last field is the destination; the rest are sources.
+		// The last field is the destination; the rest are sources (excluding flags like --chown=...).
 		for _, src := range fields[:len(fields)-1] {
+			if strings.HasPrefix(src, "--") {
+				continue
+			}
 			src = strings.TrimSuffix(src, "/")
 			if src != "" {
 				paths = append(paths, src)

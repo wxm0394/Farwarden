@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -201,7 +203,10 @@ HMAC-SHA256 digest.`,
 				nonceBytes = []byte(nonce)
 			}
 
-			credential := computeApprovalMAC(key, approvalID, requestHash, nonceBytes)
+			credential, err := computeApprovalMAC(key, approvalID, requestHash, nonceBytes)
+			if err != nil {
+				return err
+			}
 			fmt.Println(hex.EncodeToString(credential))
 			return nil
 		},
@@ -241,8 +246,14 @@ func loadApprovalKey(path string) ([]byte, error) {
 	if uid != -1 {
 		// On Unix, stat the file owner. We use the raw Sys() to get the uid.
 		// This is a best-effort check; guardd does the authoritative check.
+		// Parse the uid through strconv so the int->uint32 conversion is
+		// explicit and range-checked (gosec G115).
+		uidUint, err := strconv.ParseUint(strconv.Itoa(uid), 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("key file: invalid current uid %d: %w", uid, err)
+		}
 		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			if stat.Uid != uint32(uid) {
+			if stat.Uid != uint32(uidUint) {
 				return nil, fmt.Errorf("key file %q is not owned by the current user", path)
 			}
 		}
@@ -304,24 +315,37 @@ func isHexDigit(b byte) bool {
 //	credential = HMAC-SHA256(key, message)
 //
 // Each field is prefixed with a 4-byte big-endian length.
-func computeApprovalMAC(key []byte, approvalID, requestHash string, nonce []byte) []byte {
+func computeApprovalMAC(key []byte, approvalID, requestHash string, nonce []byte) ([]byte, error) {
 	msg := make([]byte, 0, 21+4+len(approvalID)+4+len(requestHash)+4+len(nonce))
 	msg = append(msg, []byte("farwarden-approval-v1")...)
-	msg = appendLenPrefixed(msg, []byte(approvalID))
-	msg = appendLenPrefixed(msg, []byte(requestHash))
-	msg = appendLenPrefixed(msg, nonce)
+	var err error
+	if msg, err = appendLenPrefixed(msg, []byte(approvalID)); err != nil {
+		return nil, err
+	}
+	if msg, err = appendLenPrefixed(msg, []byte(requestHash)); err != nil {
+		return nil, err
+	}
+	if msg, err = appendLenPrefixed(msg, nonce); err != nil {
+		return nil, err
+	}
 
 	mac := hmac.New(sha256.New, key)
 	mac.Write(msg)
-	return mac.Sum(nil)
+	return mac.Sum(nil), nil
 }
 
 // appendLenPrefixed appends a 4-byte big-endian length prefix followed by the
-// data, matching the Rust append_len_prefixed function.
-func appendLenPrefixed(buf, data []byte) []byte {
+// data, matching the Rust append_len_prefixed function. It returns an error if
+// the data is too long to fit in the 4-byte length prefix (gosec G115).
+func appendLenPrefixed(buf, data []byte) ([]byte, error) {
+	length := len(data)
+	if length > math.MaxUint32 {
+		return nil, fmt.Errorf("data length %d exceeds uint32 max", length)
+	}
 	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(data)))
+	//nolint:gosec // range checked above
+	binary.BigEndian.PutUint32(lenBuf[:], uint32(length))
 	buf = append(buf, lenBuf[:]...)
 	buf = append(buf, data...)
-	return buf
+	return buf, nil
 }

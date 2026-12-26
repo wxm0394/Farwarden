@@ -42,14 +42,24 @@ func TestComputeApprovalMACInterop(t *testing.T) {
 	requestHash := "deadbeefcafebabe"
 	nonce := []byte("nonce-1")
 
-	got := computeApprovalMAC(key, approvalID, requestHash, nonce)
+	got, err := computeApprovalMAC(key, approvalID, requestHash, nonce)
+	if err != nil {
+		t.Fatalf("computeApprovalMAC: %v", err)
+	}
 	gotHex := hex.EncodeToString(got)
 
 	// Recompute independently to confirm the canonical message format.
 	msg := []byte("farwarden-approval-v1")
-	msg = appendLenPrefixed(msg, []byte(approvalID))
-	msg = appendLenPrefixed(msg, []byte(requestHash))
-	msg = appendLenPrefixed(msg, nonce)
+	var err2 error
+	if msg, err2 = appendLenPrefixed(msg, []byte(approvalID)); err2 != nil {
+		t.Fatalf("appendLenPrefixed: %v", err2)
+	}
+	if msg, err2 = appendLenPrefixed(msg, []byte(requestHash)); err2 != nil {
+		t.Fatalf("appendLenPrefixed: %v", err2)
+	}
+	if msg, err2 = appendLenPrefixed(msg, nonce); err2 != nil {
+		t.Fatalf("appendLenPrefixed: %v", err2)
+	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write(msg)
 	wantHex := hex.EncodeToString(mac.Sum(nil))
@@ -96,7 +106,11 @@ func TestApprovalSignCommandOutput(t *testing.T) {
 	}
 
 	// Verify it matches the independently computed credential.
-	want := hex.EncodeToString(computeApprovalMAC(key, approvalID, requestHash, nil))
+	mac, err := computeApprovalMAC(key, approvalID, requestHash, nil)
+	if err != nil {
+		t.Fatalf("computeApprovalMAC: %v", err)
+	}
+	want := hex.EncodeToString(mac)
 	if got != want {
 		t.Fatalf("credential = %s, want %s", got, want)
 	}
@@ -124,7 +138,11 @@ func TestApprovalSignWithNonce(t *testing.T) {
 	}
 
 	got := strings.TrimSpace(out)
-	want := hex.EncodeToString(computeApprovalMAC(key, "ap-1", "hash-1", []byte("nonce-xyz")))
+	mac, err := computeApprovalMAC(key, "ap-1", "hash-1", []byte("nonce-xyz"))
+	if err != nil {
+		t.Fatalf("computeApprovalMAC: %v", err)
+	}
+	want := hex.EncodeToString(mac)
 	if got != want {
 		t.Fatalf("credential with nonce = %s, want %s", got, want)
 	}
@@ -206,7 +224,11 @@ func TestApprovalSignAcceptsHexKey(t *testing.T) {
 	}
 
 	key, _ := hex.DecodeString(hexKey)
-	want := hex.EncodeToString(computeApprovalMAC(key, "ap-1", "hash-1", nil))
+	mac, err := computeApprovalMAC(key, "ap-1", "hash-1", nil)
+	if err != nil {
+		t.Fatalf("computeApprovalMAC: %v", err)
+	}
+	want := hex.EncodeToString(mac)
 	if strings.TrimSpace(out) != want {
 		t.Fatalf("credential = %s, want %s", strings.TrimSpace(out), want)
 	}
@@ -237,7 +259,11 @@ func TestApprovalSignAcceptsHexKeyWithTrailingNewline(t *testing.T) {
 	}
 
 	key, _ := hex.DecodeString(hexKey)
-	want := hex.EncodeToString(computeApprovalMAC(key, "ap-1", "hash-1", nil))
+	mac, err := computeApprovalMAC(key, "ap-1", "hash-1", nil)
+	if err != nil {
+		t.Fatalf("computeApprovalMAC: %v", err)
+	}
+	want := hex.EncodeToString(mac)
 	if strings.TrimSpace(out) != want {
 		t.Fatalf("credential = %s, want %s", strings.TrimSpace(out), want)
 	}
@@ -246,7 +272,10 @@ func TestApprovalSignAcceptsHexKeyWithTrailingNewline(t *testing.T) {
 // TestAppendLenPrefixed verifies the length-prefix encoding matches the Rust
 // append_len_prefixed (4-byte big-endian length).
 func TestAppendLenPrefixed(t *testing.T) {
-	got := appendLenPrefixed(nil, []byte("abc"))
+	got, err := appendLenPrefixed(nil, []byte("abc"))
+	if err != nil {
+		t.Fatalf("appendLenPrefixed: %v", err)
+	}
 	want := []byte{0, 0, 0, 3, 'a', 'b', 'c'}
 	if len(got) != len(want) {
 		t.Fatalf("length = %d, want %d", len(got), len(want))

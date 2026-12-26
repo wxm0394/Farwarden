@@ -16,10 +16,13 @@ CI runs this script and fails the build if any vector prints
 | `credential-without-approval` | PR #16 | Attacker issues a credential for a NeedsApproval action with no `approval_id`. |
 | `device-tier-escalation` | Req 1 | Attacker claims a production `device_id`; guardd must resolve tier from its own inventory. |
 | `unknown-device` | Req 1 | Attacker references a `device_id` not in the inventory. |
-| `generic-append` | Req 3 | Attacker appends an arbitrary audit record (the generic `Append` RPC is removed). |
 | `set-killswitch-on-gateway` | Req 2 | Attacker sets the killswitch on the gateway socket (`SetKillswitch` is admin-only). |
 | `reusable-approval` | Req 4 | Attacker re-issues a credential with the same `approval_id` (single-use). |
+| `concurrent-issuance` | Req 4 | Attacker races 24 concurrent `IssueCredential` calls with one `approval_id`; exactly one may succeed. |
+| `device-binding-mismatch` | Req 5 | Attacker approves for one device, then issues a credential for a different device. |
+| `report-execution-invalid-phase` | Req 6 | Attacker sends out-of-order or invalid execution phases (unknown phase, finish-before-start, duplicate start/finish). |
 | `forged-credential-report` | Req 3 | Attacker reports execution with a `credential_id` guardd never issued. |
+| `inventory-permissions` | Req 7 | Attacker provides a world/group-writable inventory file; guardd must refuse to start. |
 
 ## Stub code generation
 

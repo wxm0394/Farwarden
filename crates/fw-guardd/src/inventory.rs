@@ -38,6 +38,9 @@ pub enum InventoryError {
     /// The inventory file mode is too permissive.
     #[error("inventory '{0}' mode {1:o} is too permissive (max {2:o})")]
     ModeTooPermissive(String, u32, u32),
+    /// The inventory file is not owned by the effective UID.
+    #[error("inventory '{0}' owner uid {1} does not match process euid {2}")]
+    InvalidOwner(String, u32, u32),
     /// The inventory YAML could not be parsed.
     #[error("failed to parse inventory '{0}': {1}")]
     Parse(String, String),
@@ -83,11 +86,19 @@ impl Inventory {
         {
             use std::os::unix::fs::MetadataExt;
             let mode = meta.mode() & 0o7777;
-            if mode > MAX_INVENTORY_MODE {
+            if (mode & !0o640) != 0 {
                 return Err(InventoryError::ModeTooPermissive(
                     path.display().to_string(),
                     mode,
                     MAX_INVENTORY_MODE,
+                ));
+            }
+            let euid = nix::unistd::geteuid().as_raw();
+            if meta.uid() != euid {
+                return Err(InventoryError::InvalidOwner(
+                    path.display().to_string(),
+                    meta.uid(),
+                    euid,
                 ));
             }
         }
@@ -158,7 +169,12 @@ impl Inventory {
 mod tests {
     use super::*;
 
-    fn write_inventory(dir: &std::path::Path, name: &str, contents: &str, mode: u32) -> std::path::PathBuf {
+    fn write_inventory(
+        dir: &std::path::Path,
+        name: &str,
+        contents: &str,
+        mode: u32,
+    ) -> std::path::PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, contents).unwrap();
         #[cfg(unix)]
@@ -182,10 +198,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_fields() {
-        let err = Inventory::parse(
-            b"devices:\n  - id: prod-01\n    tier: 0\n    bogus: true\n",
-        )
-        .unwrap_err();
+        let err = Inventory::parse(b"devices:\n  - id: prod-01\n    tier: 0\n    bogus: true\n")
+            .unwrap_err();
         assert!(err.to_string().contains("bogus"));
     }
 
@@ -225,19 +239,37 @@ mod tests {
     fn load_rejects_too_permissive_mode() {
         let dir = std::env::temp_dir().join(format!("fw-inv-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = write_inventory(&dir, "inv.yaml", "devices:\n  - id: prod-01\n    tier: 0\n", 0o666);
-        let err = Inventory::load(&path).unwrap_err();
-        assert!(matches!(err, InventoryError::ModeTooPermissive(..)));
+        let bad_modes = [0o666, 0o604, 0o602, 0o606, 0o620, 0o610, 0o642];
+        for (i, &mode) in bad_modes.iter().enumerate() {
+            let path = write_inventory(
+                &dir,
+                &format!("inv_{i}.yaml"),
+                "devices:\n  - id: prod-01\n    tier: 0\n",
+                mode,
+            );
+            let err = Inventory::load(&path).unwrap_err();
+            assert!(
+                matches!(err, InventoryError::ModeTooPermissive(..)),
+                "mode {mode:o} should have been rejected as too permissive"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn load_accepts_0640() {
+    fn load_accepts_valid_modes() {
         let dir = std::env::temp_dir().join(format!("fw-inv-test-ok-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = write_inventory(&dir, "inv.yaml", "devices:\n  - id: prod-01\n    tier: 0\n", 0o640);
-        let inv = Inventory::load(&path).unwrap();
-        assert_eq!(inv.tier_for("prod-01").unwrap(), DeviceTier::Tier0);
+        for &mode in &[0o600, 0o640] {
+            let path = write_inventory(
+                &dir,
+                &format!("inv_{mode:o}.yaml"),
+                "devices:\n  - id: prod-01\n    tier: 0\n",
+                mode,
+            );
+            let inv = Inventory::load(&path).unwrap();
+            assert_eq!(inv.tier_for("prod-01").unwrap(), DeviceTier::Tier0);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

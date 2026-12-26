@@ -20,12 +20,12 @@ import (
 
 // Config holds the resolved CLI configuration.
 type Config struct {
-	SocketPath     string
+	SocketPath      string
 	AdminSocketPath string
-	InventoryPath  string
-	RunbooksDir    string
-	SnapshotDir    string
-	LogLevel       string
+	InventoryPath   string
+	RunbooksDir     string
+	SnapshotDir     string
+	LogLevel        string
 }
 
 // NewRootCmd builds the root command with all subcommands.

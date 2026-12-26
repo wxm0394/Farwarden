@@ -173,8 +173,12 @@ fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
             .map_err(|e| format!("failed to remove stale socket {}: {e}", path.display()))?;
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create socket parent directory {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create socket parent directory {}: {e}",
+                parent.display()
+            )
+        })?;
     }
     let listener = UnixListener::bind(path)
         .map_err(|e| format!("failed to bind Unix socket {}: {e}", path.display()))?;
@@ -182,8 +186,12 @@ fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
         .map_err(|e| format!("failed to stat socket {}: {e}", path.display()))?
         .permissions();
     perms.set_mode(mode);
-    std::fs::set_permissions(path, perms)
-        .map_err(|e| format!("failed to set socket permissions on {}: {e}", path.display()))?;
+    std::fs::set_permissions(path, perms).map_err(|e| {
+        format!(
+            "failed to set socket permissions on {}: {e}",
+            path.display()
+        )
+    })?;
     info!("listening on {} (mode {:04o})", path.display(), mode);
     Ok(listener)
 }
@@ -207,12 +215,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load the device inventory strictly (regular file, mode <= 0640, no
     // unknown fields, no unknown devices at decision time).
-    let inventory = Inventory::load(&args.inventory).map_err(|e| {
-        format!(
-            "failed to load inventory {}: {e}",
-            args.inventory.display()
-        )
-    })?;
+    let inventory = Inventory::load(&args.inventory)
+        .map_err(|e| format!("failed to load inventory {}: {e}", args.inventory.display()))?;
     info!(
         "loaded inventory {} ({} devices)",
         args.inventory.display(),
@@ -314,8 +318,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Build the tonic servers with custom incoming streams that verify the
     // peer UID on every connection.
-    let gateway_svc =
-        fw_guardd::guard::guard_service_server::GuardServiceServer::new(service);
+    let gateway_svc = fw_guardd::guard::guard_service_server::GuardServiceServer::new(service);
     let admin_svc = fw_guardd::guard::admin_service_server::AdminServiceServer::new(admin_service);
 
     // Run both servers concurrently. Each incoming stream verifies the peer
@@ -496,11 +499,18 @@ mod tests {
         let g = EnvVarGuard::new("GUARDD_INVENTORY");
         g.set("/etc/farwarden/inventory.yaml");
         // Do not pass --inventory on the CLI so the env var is read.
-        let args = Args::try_parse_from(
-            ["farwarden-guardd", "--allowed-uid", "1000", "--admin-uid", "1001"],
-        )
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--allowed-uid",
+            "1000",
+            "--admin-uid",
+            "1001",
+        ])
         .unwrap();
-        assert_eq!(args.inventory, PathBuf::from("/etc/farwarden/inventory.yaml"));
+        assert_eq!(
+            args.inventory,
+            PathBuf::from("/etc/farwarden/inventory.yaml")
+        );
     }
 
     #[test]
@@ -509,9 +519,13 @@ mod tests {
         let g = EnvVarGuard::new("GUARDD_ALLOWED_UID");
         g.set("4242");
         // Do not pass --allowed-uid on the CLI so the env var is read.
-        let args = Args::try_parse_from(
-            ["farwarden-guardd", "--inventory", "/tmp/inv.yaml", "--admin-uid", "1001"],
-        )
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--admin-uid",
+            "1001",
+        ])
         .unwrap();
         assert_eq!(args.allowed_uid, 4242);
     }
@@ -522,9 +536,13 @@ mod tests {
         let g = EnvVarGuard::new("GUARDD_ADMIN_UID");
         g.set("4243");
         // Do not pass --admin-uid on the CLI so the env var is read.
-        let args = Args::try_parse_from(
-            ["farwarden-guardd", "--inventory", "/tmp/inv.yaml", "--allowed-uid", "1000"],
-        )
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+        ])
         .unwrap();
         assert_eq!(args.admin_uid, 4243);
     }
@@ -593,10 +611,8 @@ mod tests {
 
     #[test]
     fn approval_key_file_must_be_regular_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "fw-guardd-key-{}-regular",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("fw-guardd-key-{}-regular", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("not-a-file");
         // Create a directory at the path: metadata succeeds but is_file() is false.
@@ -608,10 +624,7 @@ mod tests {
 
     #[test]
     fn approval_key_file_rejects_group_or_other_permissions() {
-        let dir = std::env::temp_dir().join(format!(
-            "fw-guardd-key-{}-perms",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("fw-guardd-key-{}-perms", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("key");
         std::fs::write(&path, b"0123456789abcdef0123456789abcdef").unwrap();
@@ -624,10 +637,7 @@ mod tests {
 
     #[test]
     fn approval_key_file_accepts_0600() {
-        let dir = std::env::temp_dir().join(format!(
-            "fw-guardd-key-{}-ok",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("fw-guardd-key-{}-ok", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("key");
         std::fs::write(&path, b"0123456789abcdef0123456789abcdef").unwrap();

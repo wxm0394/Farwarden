@@ -30,6 +30,7 @@ dist/
 *.dylib
 __pycache__/
 *.pyc
+test/attack/farwarden/
 
 # --- Go ---
 vendor/

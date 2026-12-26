@@ -159,4 +159,3 @@ func argsMap(req *mcp.CallToolRequest) (map[string]any, error) {
 	}
 	return m, nil
 }
-

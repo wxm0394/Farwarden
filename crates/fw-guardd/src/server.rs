@@ -29,12 +29,27 @@ use crate::inventory::{Inventory, InventoryError};
 use crate::killswitch::KillswitchStore;
 use crate::peer;
 use fw_audit::AuditStore;
-use fw_creds::{CredentialBroker, DummyBroker, ShortLivedCredential};
+use fw_creds::{CredentialBroker, DummyBroker};
 use fw_policy::{Action, Actor, Decision, DeviceTier, PolicyEngine, RiskLevel};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tonic::{Request, Response, Status};
+
+/// State guardd tracks for a credential it has issued, used to validate
+/// `ReportExecution` so only guardd-issued credentials can report, and so each
+/// credential can report each phase at most once, in order.
+#[derive(Debug, Clone)]
+struct IssuedCredentialState {
+    /// The action the credential was issued for.
+    action_name: String,
+    /// Unix timestamp (seconds) when the credential expires.
+    expires_at: i64,
+    /// Whether the `start` phase has been reported.
+    has_started: bool,
+    /// Whether the `finish` phase has been reported.
+    has_finished: bool,
+}
 
 /// The guardd service implementation, served on the gateway socket.
 #[derive(Clone)]
@@ -45,9 +60,9 @@ pub struct GuardService {
     killswitch: Arc<Mutex<KillswitchStore>>,
     approvals: Arc<Mutex<ApprovalStateMachine>>,
     inventory: Arc<Inventory>,
-    /// Credential ids guardd has issued, mapped to the issuing action. Used to
+    /// Credential ids guardd has issued, mapped to their state. Used to
     /// validate `ReportExecution` so only guardd-issued credentials can report.
-    issued_credentials: Arc<Mutex<HashMap<String, String>>>,
+    issued_credentials: Arc<Mutex<HashMap<String, IssuedCredentialState>>>,
     /// The UID allowed to connect (the gateway user).
     allowed_uid: u32,
     /// Approval TTL in seconds.
@@ -98,7 +113,7 @@ impl GuardService {
         self.approvals.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn lock_issued(&self) -> MutexGuard<'_, HashMap<String, String>> {
+    fn lock_issued(&self) -> MutexGuard<'_, HashMap<String, IssuedCredentialState>> {
         self.issued_credentials
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -130,14 +145,12 @@ impl GuardService {
     /// Unknown devices are rejected (fail-closed), never defaulted to a
     /// permissive tier.
     fn tier_for_device(&self, device_id: &str) -> Result<DeviceTier, Status> {
-        self.inventory
-            .tier_for(device_id)
-            .map_err(|e| match e {
-                InventoryError::UnknownDevice(id) => {
-                    Status::permission_denied(format!("unknown device '{id}'"))
-                }
-                other => Status::invalid_argument(other.to_string()),
-            })
+        self.inventory.tier_for(device_id).map_err(|e| match e {
+            InventoryError::UnknownDevice(id) => {
+                Status::permission_denied(format!("unknown device '{id}'"))
+            }
+            other => Status::invalid_argument(other.to_string()),
+        })
     }
 
     /// Map a policy decision to a gRPC decision message.
@@ -326,6 +339,7 @@ impl guard::guard_service_server::GuardService for GuardService {
         let flow = match self.lock_approvals().try_open_scoped(
             &request_hash,
             &action.name,
+            &req.device_id,
             tier as i32,
             self.approval_ttl_seconds,
         ) {
@@ -421,17 +435,59 @@ impl guard::guard_service_server::GuardService for GuardService {
         self.check_peer()?;
         let req = request.into_inner();
 
-        // Only guardd-issued credential ids may report. Forged ids are rejected.
-        let action_name = self
-            .lock_issued()
-            .get(&req.credential_id)
-            .cloned()
-            .ok_or_else(|| {
-                Status::permission_denied(format!(
-                    "credential '{}' was not issued by guardd",
-                    req.credential_id
-                ))
-            })?;
+        if req.summary.len() > 4096 {
+            return Err(Status::invalid_argument(
+                "summary exceeds maximum length of 4096 bytes",
+            ));
+        }
+
+        let now = now_secs();
+        let mut issued = self.lock_issued();
+        // Clean credential table on expiration
+        issued.retain(|_, state| state.expires_at >= now);
+
+        let state = issued.get_mut(&req.credential_id).ok_or_else(|| {
+            Status::permission_denied(format!(
+                "credential '{}' was not issued by guardd",
+                req.credential_id
+            ))
+        })?;
+
+        match req.phase.as_str() {
+            "start" => {
+                if state.has_started {
+                    return Err(Status::failed_precondition(
+                        "phase 'start' already reported",
+                    ));
+                }
+                if state.has_finished {
+                    return Err(Status::failed_precondition(
+                        "cannot report 'start' after 'finish'",
+                    ));
+                }
+                state.has_started = true;
+            }
+            "finish" => {
+                if !state.has_started {
+                    return Err(Status::failed_precondition(
+                        "phase 'finish' requires prior 'start'",
+                    ));
+                }
+                if state.has_finished {
+                    return Err(Status::failed_precondition(
+                        "phase 'finish' already reported",
+                    ));
+                }
+                state.has_finished = true;
+            }
+            _ => {
+                return Err(Status::invalid_argument(format!(
+                    "invalid execution phase '{}'",
+                    req.phase
+                )));
+            }
+        }
+        let action_name = state.action_name.clone();
 
         // guardd decides the event type and source; the caller cannot forge them.
         let event_type = if req.ok {
@@ -508,67 +564,82 @@ impl guard::guard_service_server::GuardService for GuardService {
             .map_err(|e| Status::invalid_argument(e.to_string()))?;
 
         let (decision, _) = self.apply_killswitch(decision);
-        match decision {
-            Decision::Deny { reason } => {
+        if matches!(decision, Decision::Deny { .. }) {
+            if let Decision::Deny { reason } = decision {
                 return Err(Status::permission_denied(reason));
             }
-            Decision::NeedsApproval { .. } => {
-                if req.approval_id.is_empty() {
-                    return Err(Status::permission_denied(
-                        "approval_id is required for actions needing approval",
-                    ));
-                }
-                let now = now_secs();
-                let approvals = self.lock_approvals();
-                let flow = approvals.get(&req.approval_id).ok_or_else(|| {
-                    Status::permission_denied(format!(
-                        "approval flow '{}' not found",
-                        req.approval_id
-                    ))
-                })?;
-                if flow.status != ApprovalStatus::Approved {
-                    return Err(Status::permission_denied(format!(
-                        "approval flow '{}' is not approved",
-                        req.approval_id
-                    )));
-                }
-                if flow.is_expired_at(now) {
-                    return Err(Status::permission_denied(format!(
-                        "approval flow '{}' has expired",
-                        req.approval_id
-                    )));
-                }
-                if !flow.action_name.is_empty() && flow.action_name != req.action_name {
-                    return Err(Status::permission_denied(
-                        "approval flow action does not match requested action",
-                    ));
-                }
-                if flow.device_tier != 0 && flow.device_tier != tier as i32 {
-                    return Err(Status::permission_denied(
-                        "approval flow device tier does not match requested tier",
-                    ));
-                }
+        }
+
+        let needs_approval = matches!(decision, Decision::NeedsApproval { .. });
+        if needs_approval && req.approval_id.is_empty() {
+            return Err(Status::permission_denied(
+                "approval_id is required for actions needing approval",
+            ));
+        }
+
+        let mut consumed_approval_id = None;
+        if !req.approval_id.is_empty() {
+            let now = now_secs();
+            let mut approvals = self.lock_approvals();
+            let flow = approvals.get(&req.approval_id).ok_or_else(|| {
+                Status::permission_denied(format!("approval flow '{}' not found", req.approval_id))
+            })?;
+            if flow.status != ApprovalStatus::Approved {
+                return Err(Status::permission_denied(format!(
+                    "approval flow '{}' is not approved",
+                    req.approval_id
+                )));
             }
-            Decision::Allow { .. } => {}
+            if flow.is_expired_at(now) {
+                return Err(Status::permission_denied(format!(
+                    "approval flow '{}' has expired",
+                    req.approval_id
+                )));
+            }
+            if !flow.action_name.is_empty() && flow.action_name != req.action_name {
+                return Err(Status::permission_denied(
+                    "approval flow action does not match requested action",
+                ));
+            }
+            if !flow.device_id.is_empty() && flow.device_id != req.device_id {
+                return Err(Status::permission_denied(
+                    "approval flow device_id does not match requested device_id",
+                ));
+            }
+            if flow.device_tier != 0 && flow.device_tier != tier as i32 {
+                return Err(Status::permission_denied(
+                    "approval flow device tier does not match requested tier",
+                ));
+            }
+            // Atomically consume approval BEFORE issuing credential (Req B6)
+            approvals
+                .consume(&req.approval_id)
+                .map_err(|e| Status::permission_denied(e.to_string()))?;
+            consumed_approval_id = Some(req.approval_id.clone());
         }
 
         let scopes = vec![format!("action:{}", req.action_name)];
-        let cred = self
-            .creds
-            .issue(&req.action_name, &scopes, req.ttl_seconds)
-            .map_err(|e| Status::invalid_argument(e.to_string()))?;
+        let cred = match self.creds.issue(&req.action_name, &scopes, req.ttl_seconds) {
+            Ok(c) => c,
+            Err(e) => {
+                // Rollback approval consumption if issuance fails (Req B6)
+                if let Some(id) = consumed_approval_id {
+                    let _ = self.lock_approvals().unconsume(&id);
+                }
+                return Err(Status::invalid_argument(e.to_string()));
+            }
+        };
 
         // Record the issued credential so ReportExecution can validate it.
-        self.lock_issued()
-            .insert(cred.credential_id.clone(), req.action_name.clone());
-
-        // Mark the approval consumed (single-use, Req4). This must happen only
-        // after a successful issuance.
-        if !req.approval_id.is_empty() {
-            self.lock_approvals()
-                .consume(&req.approval_id)
-                .map_err(|e| Status::permission_denied(e.to_string()))?;
-        }
+        self.lock_issued().insert(
+            cred.credential_id.clone(),
+            IssuedCredentialState {
+                action_name: req.action_name.clone(),
+                expires_at: cred.expires_at,
+                has_started: false,
+                has_finished: false,
+            },
+        );
 
         self.audit_json(
             "credential",
@@ -697,8 +768,8 @@ fn test_inventory() -> Inventory {
 mod tests {
     use super::*;
     use crate::approval::compute_approval_mac;
-    use crate::guard::guard_service_server::GuardService as GuardServiceTrait;
     use crate::guard::admin_service_server::AdminService as AdminServiceTrait;
+    use crate::guard::guard_service_server::GuardService as GuardServiceTrait;
 
     fn temp_killswitch(name: &str) -> (std::path::PathBuf, KillswitchStore) {
         let dir = std::env::temp_dir().join(format!("fw-srv-test-{}-{}", name, std::process::id()));
@@ -724,7 +795,7 @@ mod tests {
         let (dir, svc) = test_service("ks-blocks", None);
 
         // SetKillswitch is only on AdminService now.
-        let (_, ks) = temp_killswitch("ks-blocks-admin");
+        let (_dir, _ks) = temp_killswitch("ks-blocks-admin");
         let admin = AdminService::new(svc.audit.clone(), svc.killswitch.clone());
         admin
             .set_killswitch(Request::new(guard::SetKillswitchRequest {
@@ -1038,19 +1109,298 @@ mod tests {
             .unwrap()
             .into_inner();
 
-        // Reporting with the guardd-issued credential succeeds.
-        let resp = svc
+        // Reporting phase 'start' succeeds.
+        let resp_start = svc
             .report_execution(Request::new(guard::ReportExecutionRequest {
                 credential_id: cred.credential_id.clone(),
-                phase: "success".into(),
+                phase: "start".into(),
+                ok: true,
+                summary: "starting deploy".into(),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(resp_start.index > 0);
+
+        // Reporting phase 'finish' succeeds.
+        let resp_finish = svc
+            .report_execution(Request::new(guard::ReportExecutionRequest {
+                credential_id: cred.credential_id.clone(),
+                phase: "finish".into(),
                 ok: true,
                 summary: "deployed v1".into(),
             }))
             .await
             .unwrap()
             .into_inner();
-        assert!(resp.index > 0);
-        assert!(!resp.record_hash.is_empty());
+        assert!(resp_finish.index > resp_start.index);
+        assert!(!resp_finish.record_hash.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn approval_device_binding_prevents_device_mismatch() {
+        let key = vec![0x77u8; 32];
+        let (dir, ks) = temp_killswitch("dev-bind");
+        let audit = AuditStore::open_in_memory().unwrap();
+        let custom_inv = Inventory::parse(
+            b"devices:\n  - id: prod-01\n    tier: 0\n  - id: prod-02\n    tier: 0\n",
+        )
+        .unwrap();
+        let svc = GuardService::new(audit, ks, custom_inv, 1000, 300)
+            .unwrap()
+            .with_approval_hmac_key(key.clone())
+            .unwrap();
+
+        // Request approval for prod-01
+        let req_app = svc
+            .request_approval(Request::new(guard::RequestApprovalRequest {
+                actor: Some(guard::Actor {
+                    id: "admin".into(),
+                    name: "Admin".into(),
+                }),
+                action: Some(guard::Action {
+                    name: "runbook:deploy_release".into(),
+                    declared_risk: 0,
+                    param_summary: "release=v1".into(),
+                }),
+                device_id: "prod-01".into(),
+                context: "deploy".into(),
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .decision
+            .unwrap();
+
+        let nonce = b"op-nonce-bind";
+        let mac = compute_approval_mac(&key, &req_app.approval_id, &req_app.request_hash, nonce);
+        svc.approve(Request::new(guard::ApproveRequest {
+            approval_id: req_app.approval_id.clone(),
+            credential: Some(guard::ApprovalCredential {
+                token: mac.to_vec(),
+                nonce: nonce.to_vec(),
+            }),
+        }))
+        .await
+        .unwrap();
+
+        // Attempting to issue credential for prod-02 using prod-01's approval MUST fail.
+        let err = svc
+            .issue_credential(Request::new(guard::IssueCredentialRequest {
+                action_name: "runbook:deploy_release".into(),
+                device_id: "prod-02".into(),
+                ttl_seconds: 60,
+                approval_id: req_app.approval_id.clone(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
+        assert!(err.message().contains("device_id does not match"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn report_execution_phase_ordering_and_validation() {
+        let key = vec![0x88u8; 32];
+        let (dir, svc) = test_service("report-phase", Some(key.clone()));
+
+        let req_app = svc
+            .request_approval(Request::new(guard::RequestApprovalRequest {
+                actor: Some(guard::Actor {
+                    id: "admin".into(),
+                    name: "Admin".into(),
+                }),
+                action: Some(guard::Action {
+                    name: "runbook:deploy_release".into(),
+                    declared_risk: 0,
+                    param_summary: "".into(),
+                }),
+                device_id: "prod-01".into(),
+                context: "deploy".into(),
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .decision
+            .unwrap();
+
+        let mac = compute_approval_mac(&key, &req_app.approval_id, &req_app.request_hash, &[]);
+        svc.approve(Request::new(guard::ApproveRequest {
+            approval_id: req_app.approval_id.clone(),
+            credential: Some(guard::ApprovalCredential {
+                token: mac.to_vec(),
+                nonce: vec![],
+            }),
+        }))
+        .await
+        .unwrap();
+
+        let cred = svc
+            .issue_credential(Request::new(guard::IssueCredentialRequest {
+                action_name: "runbook:deploy_release".into(),
+                device_id: "prod-01".into(),
+                ttl_seconds: 60,
+                approval_id: req_app.approval_id.clone(),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+
+        // Invalid phase rejected
+        let err = svc
+            .report_execution(Request::new(guard::ReportExecutionRequest {
+                credential_id: cred.credential_id.clone(),
+                phase: "invalid_phase".into(),
+                ok: true,
+                summary: "".into(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+
+        // 'finish' before 'start' rejected
+        let err = svc
+            .report_execution(Request::new(guard::ReportExecutionRequest {
+                credential_id: cred.credential_id.clone(),
+                phase: "finish".into(),
+                ok: true,
+                summary: "".into(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+
+        // Summary > 4KiB rejected
+        let huge_summary = "a".repeat(4097);
+        let err = svc
+            .report_execution(Request::new(guard::ReportExecutionRequest {
+                credential_id: cred.credential_id.clone(),
+                phase: "start".into(),
+                ok: true,
+                summary: huge_summary,
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+
+        // Valid 'start' succeeds
+        svc.report_execution(Request::new(guard::ReportExecutionRequest {
+            credential_id: cred.credential_id.clone(),
+            phase: "start".into(),
+            ok: true,
+            summary: "start ok".into(),
+        }))
+        .await
+        .unwrap();
+
+        // Duplicate 'start' rejected
+        let err = svc
+            .report_execution(Request::new(guard::ReportExecutionRequest {
+                credential_id: cred.credential_id.clone(),
+                phase: "start".into(),
+                ok: true,
+                summary: "".into(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+
+        // Valid 'finish' succeeds
+        svc.report_execution(Request::new(guard::ReportExecutionRequest {
+            credential_id: cred.credential_id.clone(),
+            phase: "finish".into(),
+            ok: true,
+            summary: "finish ok".into(),
+        }))
+        .await
+        .unwrap();
+
+        // Duplicate 'finish' rejected
+        let err = svc
+            .report_execution(Request::new(guard::ReportExecutionRequest {
+                credential_id: cred.credential_id.clone(),
+                phase: "finish".into(),
+                ok: true,
+                summary: "".into(),
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn issue_credential_atomic_consumption_concurrent() {
+        let key = vec![0x99u8; 32];
+        let (dir, svc) = test_service("atomic-concurrency", Some(key.clone()));
+
+        let req_app = svc
+            .request_approval(Request::new(guard::RequestApprovalRequest {
+                actor: Some(guard::Actor {
+                    id: "admin".into(),
+                    name: "Admin".into(),
+                }),
+                action: Some(guard::Action {
+                    name: "runbook:deploy_release".into(),
+                    declared_risk: 0,
+                    param_summary: "".into(),
+                }),
+                device_id: "prod-01".into(),
+                context: "deploy".into(),
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .decision
+            .unwrap();
+
+        let mac = compute_approval_mac(&key, &req_app.approval_id, &req_app.request_hash, &[]);
+        svc.approve(Request::new(guard::ApproveRequest {
+            approval_id: req_app.approval_id.clone(),
+            credential: Some(guard::ApprovalCredential {
+                token: mac.to_vec(),
+                nonce: vec![],
+            }),
+        }))
+        .await
+        .unwrap();
+
+        let mut handles = Vec::new();
+        for _ in 0..24 {
+            let svc_clone = svc.clone();
+            let app_id = req_app.approval_id.clone();
+            handles.push(tokio::spawn(async move {
+                svc_clone
+                    .issue_credential(Request::new(guard::IssueCredentialRequest {
+                        action_name: "runbook:deploy_release".into(),
+                        device_id: "prod-01".into(),
+                        ttl_seconds: 60,
+                        approval_id: app_id,
+                    }))
+                    .await
+            }));
+        }
+
+        let mut success_count = 0;
+        let mut fail_count = 0;
+        for handle in handles {
+            let res = handle.await.unwrap();
+            if res.is_ok() {
+                success_count += 1;
+            } else {
+                fail_count += 1;
+            }
+        }
+
+        assert_eq!(success_count, 1, "exactly 1 request must succeed");
+        assert_eq!(
+            fail_count, 23,
+            "23 requests must fail due to single-use consumption"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

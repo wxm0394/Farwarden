@@ -34,16 +34,21 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /build/target/release/farwarden-guardd /usr/local/bin/farwarden-guardd
 
-# Create data and socket directories owned by the non-root user.
-RUN mkdir -p /data /run/farwarden \
-    && chown -R farwarden:farwarden /data /run/farwarden
+# Create data, socket and config directories owned by the non-root user.
+RUN mkdir -p /data /run/farwarden /etc/farwarden \
+    && chown -R farwarden:farwarden /data /run/farwarden /etc/farwarden
+
+COPY --chown=farwarden:farwarden config/guardd-inventory.example.yaml /etc/farwarden/guardd-inventory.yaml
 
 USER farwarden
 
-# Default socket and data dir. Overridable via env.
+# Default socket, admin socket, inventory, data dir and UIDs. Overridable via env.
 ENV GUARDD_SOCKET=/run/farwarden/guardd.sock
+ENV GUARDD_ADMIN_SOCKET=/run/farwarden/guardd-admin.sock
 ENV GUARDD_DATA_DIR=/data
+ENV GUARDD_INVENTORY=/etc/farwarden/guardd-inventory.yaml
 ENV GUARDD_ALLOWED_UID=1000
+ENV GUARDD_ADMIN_UID=1000
 ENV GUARDD_APPROVAL_TTL=1800
 
 ENTRYPOINT ["/usr/local/bin/farwarden-guardd"]
