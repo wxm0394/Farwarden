@@ -13,9 +13,9 @@ Type=simple
 # prevents group access to /var/lib/farwarden-guardd.
 User=farwarden-guardd
 Group=farwarden
-# Optional environment overrides: set GUARDD_ALLOWED_UID=<uid of farwarden-gateway>
-# and GUARDD_APPROVAL_KEY_FILE=/etc/farwarden/guardd-approval.key (mode 0400,
-# owned by farwarden-guardd).
+# Optional environment overrides: set GUARDD_APPROVAL_KEY_FILE=/etc/farwarden/guardd-approval.key
+# (mode 0400, owned by farwarden-guardd). The gateway and admin accounts are
+# resolved by username via getpwnam at startup.
 EnvironmentFile=-/etc/farwarden/guardd.env
 # Hardening
 NoNewPrivileges=true
@@ -41,8 +41,8 @@ ExecStart=/usr/local/bin/farwarden-guardd \
     --admin-socket /run/farwarden/guardd-admin.sock \
     --socket-mode 0660 \
     --inventory /etc/farwarden/guardd-inventory.yaml \
-    --allowed-uid 1000 \
-    --admin-uid 1000 \
+    --allowed-user farwarden-gateway \
+    --admin-user farwarden-admin \
     --data-dir /var/lib/farwarden-guardd \
     --approval-ttl 1800 \
     --log-level info

@@ -152,27 +152,33 @@ jobs:
           RUNNER_UID="$(id -u)"
           RUNNER_GID="$(id -g)"
           SOCKDIR="$(mktemp -d)"
-          INVFILE="$(mktemp)"
-          chmod 0600 "$INVFILE"
-          cat > "$INVFILE" <<'EOF'
+          INVDIR="$(mktemp -d)"
+
+          # Generate inventory with umask 077, owned by runner, mode 0640
+          (
+            umask 077
+            cat > "$INVDIR/inventory.yaml" <<'EOF'
           devices:
-            - id: web-01
+            - id: prod-01
               tier: 0
             - id: dev-01
               tier: 1
           EOF
+            chmod 0640 "$INVDIR/inventory.yaml"
+          )
+
           docker run -d --rm \
             --name guardd-ci \
             --read-only \
             --user "$RUNNER_UID:$RUNNER_GID" \
             -e GUARDD_ALLOWED_UID="$RUNNER_UID" \
             -e GUARDD_ADMIN_UID="$RUNNER_UID" \
-            -e GUARDD_INVENTORY=/tmp/guardd-inventory.yaml \
+            -e GUARDD_INVENTORY="/config/inventory.yaml" \
             --tmpfs /data:rw,noexec,nosuid,size=8m,mode=1777 \
             -v "$SOCKDIR:/run/farwarden" \
-            -v "$INVFILE:/tmp/guardd-inventory.yaml:ro" \
+            -v "$INVDIR/inventory.yaml:/config/inventory.yaml:ro" \
             farwarden/guardd:ci
-          trap 'docker rm -f guardd-ci >/dev/null 2>&1 || true; rm -rf "$SOCKDIR" "$INVFILE"' EXIT
+          trap 'docker rm -f guardd-ci >/dev/null 2>&1 || true; rm -rf "$SOCKDIR" "$INVDIR"' EXIT
 
           # Wait for the Unix sockets to appear (visible on the host via the
           # bind mount).

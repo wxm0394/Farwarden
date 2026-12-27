@@ -309,42 +309,46 @@ def attack_device_binding_mismatch(stub, key, action_name, approved_device, othe
 
 
 def attack_inventory_permissions(binary, data_dir, socket, admin_socket, key_file, allowed_uid, admin_uid):
-    """Attacker provides a world/group-writable inventory file.
+    """Attacker provides an inventory file with invalid permission bits.
 
-    guardd must refuse to start when the inventory file has group/other write
-    bits set (mode & !0o640 != 0). If guardd starts anyway, the check is broken.
+    guardd must refuse to start when the inventory file has any bit outside
+    mode 0640 set (mode & !0o640 != 0). We test 0604, 0602, 0606, 0620, 0610,
+    0642, and 0666. If guardd starts on any of them, the check is broken.
     """
-    inv = tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False)
-    inv.write("devices:\n  - id: prod-01\n    tier: 0\n")
-    inv.close()
-    os.chmod(inv.name, 0o666)  # world-writable
-    try:
-        cmd = [
-            binary,
-            "--socket", socket,
-            "--admin-socket", admin_socket,
-            "--data-dir", data_dir,
-            "--inventory", inv.name,
-            "--allowed-uid", str(allowed_uid),
-            "--admin-uid", str(admin_uid),
-            "--log-level", "warn",
-        ]
-        if key_file:
-            cmd += ["--approval-key-file", key_file]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        time.sleep(1.0)
-        if proc.poll() is None:
-            # guardd is still running -> it accepted the world-writable inventory
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-            return "STILL VULNERABLE", "guardd started with world-writable inventory (0666)"
-        out, err = proc.communicate()
-        return "NOT VULNERABLE", f"guardd refused world-writable inventory: {err.decode().strip()}"
-    finally:
-        os.unlink(inv.name)
+    modes = [0o604, 0o602, 0o606, 0o620, 0o610, 0o642, 0o666]
+    for mode in modes:
+        inv = tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False)
+        inv.write("devices:\n  - id: prod-01\n    tier: 0\n")
+        inv.close()
+        os.chmod(inv.name, mode)
+        try:
+            cmd = [
+                binary,
+                "--socket", socket,
+                "--admin-socket", admin_socket,
+                "--data-dir", data_dir,
+                "--inventory", inv.name,
+                "--allowed-uid", str(allowed_uid),
+                "--admin-uid", str(admin_uid),
+                "--log-level", "warn",
+            ]
+            if key_file:
+                cmd += ["--approval-key-file", key_file]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            time.sleep(1.0)
+            if proc.poll() is None:
+                # guardd is still running -> it accepted an invalid inventory mode
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                return "STILL VULNERABLE", f"guardd started with invalid inventory mode {oct(mode)}"
+            out, err = proc.communicate()
+        finally:
+            os.unlink(inv.name)
+
+    return "NOT VULNERABLE", "guardd refused all invalid inventory permission modes (0604, 0602, 0606, 0620, 0610, 0642, 0666)"
 
 
 def attack_report_execution_invalid_phase(stub, key, action_name, device_id):

@@ -27,10 +27,12 @@ CI runs this script and fails the build if any vector prints
 ## Stub code generation
 
 The script imports generated gRPC stubs from both the `farwarden.guard.v1` and
-`farwarden.guard.v2` packages. The v2 stubs drive the current contract; the v1
-stubs are used to send the *removed* `Append` and `SetKillswitch` RPCs as real
-attacks against the v2 guardd (which must reject them with `UNIMPLEMENTED`).
-Generate both with `grpcio-tools`:
+`farwarden.guard.v2` packages. The v2 stubs drive the current contract. The v1
+stubs are imported for reference but are not currently used by any attack vector;
+the `set-killswitch-on-gateway` vector sends a v2 `AdminService.SetKillswitch`
+request on the gateway socket (which only serves `GuardService`), and guardd
+rejects it with `UNIMPLEMENTED` because `SetKillswitch` is admin-only. Generate
+both with `grpcio-tools`:
 
 ```bash
 python -m pip install grpcio grpcio-tools

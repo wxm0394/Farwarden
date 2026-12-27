@@ -70,13 +70,21 @@ struct Args {
     #[arg(long, env = "GUARDD_INVENTORY")]
     inventory: PathBuf,
 
-    /// UID of the gateway process (allowed to connect). Required.
-    #[arg(long, env = "GUARDD_ALLOWED_UID")]
-    allowed_uid: u32,
+    /// Username of the gateway process (allowed to connect).
+    #[arg(long, env = "GUARDD_ALLOWED_USER")]
+    allowed_user: Option<String>,
 
-    /// UID of the admin process (allowed to connect to the admin socket). Required.
+    /// UID of the gateway process (allowed to connect).
+    #[arg(long, env = "GUARDD_ALLOWED_UID")]
+    allowed_uid: Option<u32>,
+
+    /// Username of the admin process (allowed to connect to the admin socket).
+    #[arg(long, env = "GUARDD_ADMIN_USER")]
+    admin_user: Option<String>,
+
+    /// UID of the admin process (allowed to connect to the admin socket).
     #[arg(long, env = "GUARDD_ADMIN_UID")]
-    admin_uid: u32,
+    admin_uid: Option<u32>,
 
     /// Approval TTL in seconds.
     #[arg(long, default_value_t = 300, env = "GUARDD_APPROVAL_TTL")]
@@ -90,6 +98,36 @@ struct Args {
     /// Log level (trace, debug, info, warn, error).
     #[arg(long, default_value = "info", env = "RUST_LOG")]
     log_level: String,
+}
+
+/// Resolve a Linux username to its UID using `getpwnam` via `nix::unistd::User`.
+///
+/// Returns an error if the user does not exist or lookup fails.
+fn resolve_user_to_uid(name: &str) -> Result<u32, String> {
+    match nix::unistd::User::from_name(name) {
+        Ok(Some(user)) => Ok(user.uid.as_raw()),
+        Ok(None) | Err(nix::errno::Errno::ENOENT) => {
+            Err(format!("unknown user '{name}': user does not exist"))
+        }
+        Err(e) => Err(format!("failed to lookup user '{name}': {e}")),
+    }
+}
+
+/// Resolve target UID from user string or explicit numeric UID.
+fn resolve_target_uid(
+    user_arg: Option<&str>,
+    uid_arg: Option<u32>,
+    flag_name: &str,
+) -> Result<u32, String> {
+    if let Some(user) = user_arg {
+        resolve_user_to_uid(user)
+    } else if let Some(uid) = uid_arg {
+        Ok(uid)
+    } else {
+        Err(format!(
+            "either --{flag_name}-user or --{flag_name}-uid must be specified"
+        ))
+    }
 }
 
 /// Validate and parse the configured socket mode.
@@ -203,6 +241,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize tracing.
     init_logging(&args.log_level);
 
+    let allowed_uid =
+        resolve_target_uid(args.allowed_user.as_deref(), args.allowed_uid, "allowed")?;
+    let admin_uid = resolve_target_uid(args.admin_user.as_deref(), args.admin_uid, "admin")?;
+
     let socket_mode = parse_socket_mode(&args.socket_mode)?;
 
     // Ensure data directory exists.
@@ -252,14 +294,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("killswitch store opened at {}", ks_path.display());
 
     // Build the gateway service.
-    let mut service = GuardService::new(
-        audit,
-        killswitch,
-        inventory,
-        args.allowed_uid,
-        args.approval_ttl,
-    )
-    .map_err(|e| format!("failed to create policy engine: {e}"))?;
+    let mut service =
+        GuardService::new(audit, killswitch, inventory, allowed_uid, args.approval_ttl)
+            .map_err(|e| format!("failed to create policy engine: {e}"))?;
 
     if let Some(key_path) = &args.approval_key_file {
         // Startup checks: regular file, owner == euid, mode & 0o077 == 0.
@@ -324,7 +361,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Run both servers concurrently. Each incoming stream verifies the peer
     // UID via SO_PEERCRED before yielding the connection.
     let gateway_task = {
-        let allowed_uid = args.allowed_uid;
         Server::builder()
             .add_service(gateway_svc)
             .serve_with_incoming(async_stream::stream! {
@@ -350,7 +386,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
     };
     let admin_task = {
-        let allowed_uid = args.admin_uid;
+        let allowed_uid = admin_uid;
         Server::builder()
             .add_service(admin_svc)
             .serve_with_incoming(async_stream::stream! {
@@ -527,7 +563,7 @@ mod tests {
             "1001",
         ])
         .unwrap();
-        assert_eq!(args.allowed_uid, 4242);
+        assert_eq!(args.allowed_uid, Some(4242));
     }
 
     #[test]
@@ -544,7 +580,61 @@ mod tests {
             "1000",
         ])
         .unwrap();
-        assert_eq!(args.admin_uid, 4243);
+        assert_eq!(args.admin_uid, Some(4243));
+    }
+
+    #[test]
+    fn env_vars_are_read_for_allowed_user() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_ALLOWED_USER");
+        g.set("farwarden-gateway");
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap();
+        assert_eq!(args.allowed_user.as_deref(), Some("farwarden-gateway"));
+    }
+
+    #[test]
+    fn env_vars_are_read_for_admin_user() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_ADMIN_USER");
+        g.set("farwarden-admin");
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+        ])
+        .unwrap();
+        assert_eq!(args.admin_user.as_deref(), Some("farwarden-admin"));
+    }
+
+    #[test]
+    fn user_lookup_and_resolution() {
+        // Looking up root should succeed and return UID 0.
+        let root_uid = resolve_user_to_uid("root").unwrap();
+        assert_eq!(root_uid, 0);
+
+        // Non-existent user should fail lookup.
+        let err = resolve_user_to_uid("nonexistent_farwarden_user_xyz_9999").unwrap_err();
+        assert!(err.contains("unknown user"));
+
+        // Target resolution logic test
+        assert_eq!(
+            resolve_target_uid(Some("root"), None, "allowed").unwrap(),
+            0
+        );
+        assert_eq!(
+            resolve_target_uid(None, Some(1000), "allowed").unwrap(),
+            1000
+        );
+        assert!(resolve_target_uid(None, None, "allowed").is_err());
     }
 
     #[test]
