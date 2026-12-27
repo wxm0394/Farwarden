@@ -167,12 +167,15 @@ jobs:
             chmod 0640 "$INVDIR/inventory.yaml"
           )
 
+          # The runner uses one UID for both the gateway and admin socket, so the
+          # development switch GUARDD_ALLOW_SAME_ADMIN_UID is required to start.
           docker run -d --rm \
             --name guardd-ci \
             --read-only \
             --user "$RUNNER_UID:$RUNNER_GID" \
             -e GUARDD_ALLOWED_UID="$RUNNER_UID" \
             -e GUARDD_ADMIN_UID="$RUNNER_UID" \
+            -e GUARDD_ALLOW_SAME_ADMIN_UID=1 \
             -e GUARDD_INVENTORY="/config/inventory.yaml" \
             --tmpfs /data:rw,noexec,nosuid,size=8m,mode=1777 \
             -v "$SOCKDIR:/run/farwarden" \

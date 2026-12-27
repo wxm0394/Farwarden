@@ -84,6 +84,9 @@ def start_guardd(binary, data_dir, socket, admin_socket, inventory, key_file, al
         "--inventory", inventory,
         "--allowed-uid", str(allowed_uid),
         "--admin-uid", str(admin_uid),
+        # The replay runs guardd as one user for both sockets, so the
+        # development switch is required to start at all.
+        "--allow-same-admin-uid",
         "--log-level", "warn",
     ]
     if key_file:
@@ -330,6 +333,7 @@ def attack_inventory_permissions(binary, data_dir, socket, admin_socket, key_fil
                 "--inventory", inv.name,
                 "--allowed-uid", str(allowed_uid),
                 "--admin-uid", str(admin_uid),
+                "--allow-same-admin-uid",
                 "--log-level", "warn",
             ]
             if key_file:

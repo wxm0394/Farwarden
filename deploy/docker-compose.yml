@@ -21,8 +21,10 @@ services:
       - GUARDD_ADMIN_SOCKET=/run/farwarden/guardd-admin.sock
       - GUARDD_DATA_DIR=/data
       - GUARDD_INVENTORY=/config/guardd-inventory.example.yaml
+      # Gateway UID (uid 1000, the farwarden user) and a distinct admin UID
+      # (uid 1001) so the gateway cannot reach the admin socket.
       - GUARDD_ALLOWED_UID=1000
-      - GUARDD_ADMIN_UID=1000
+      - GUARDD_ADMIN_UID=1001
       - GUARDD_APPROVAL_TTL=1800
     tmpfs:
       - /run/farwarden:uid=1000,gid=1000,mode=0700

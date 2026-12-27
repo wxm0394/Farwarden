@@ -1,31 +1,40 @@
-FROM --platform=$BUILDPLATFORM rust:1.85-slim-bookworm AS builder
+# Farwarden guardd (Rust trusted core) container image.
+# Multi-stage build: compile in a Rust builder, run in a minimal runtime.
+#
+# Security notes:
+#   - Runs as non-root (uid 1000).
+#   - No shell in the runtime image.
+#   - Listens on a Unix domain socket with mode 0600.
+#   - The builder uses the same Rust version as rust-toolchain.toml so the
+#     compiled binary matches what local development and CI produce.
+
+# ---- Builder stage ----
+FROM rust:1.100-slim-bookworm AS builder
 
 WORKDIR /build
 
-# Copy manifest files first for caching dependencies.
-COPY Cargo.toml Cargo.lock ./
-COPY crates/fw-policy/Cargo.toml crates/fw-policy/
-COPY crates/fw-audit/Cargo.toml crates/fw-audit/
-COPY crates/fw-creds/Cargo.toml crates/fw-creds/
-COPY crates/fw-guardd/Cargo.toml crates/fw-guardd/
+# Copy manifests first to leverage layer caching.
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ ./crates/
+# policy/ is embedded into fw-policy at compile time via
+# include_str!("../../../policy/*.json"), so it must be present in the build
+# context.
+COPY policy/ ./policy/
+COPY proto/ ./proto/
 
-# Copy proto definitions and policy definitions needed for build.
-COPY proto proto/
-COPY policy policy/
-
-# Copy source code.
-COPY crates crates/
-
-# Build release binary.
+# Build the guardd binary.
 RUN cargo build --release -p fw-guardd
 
-# -----------------------------------------------------------------------------
-# Runtime stage
-# -----------------------------------------------------------------------------
-FROM debian:bookworm-slim
+# ---- Runtime stage ----
+FROM debian:bookworm-slim AS runtime
 
-RUN groupadd -r farwarden && useradd -r -g farwarden farwarden
+# Install CA certificates for TLS (if needed) and create non-root user.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --create-home --shell /usr/sbin/nologin farwarden
 
+WORKDIR /app
 COPY --from=builder /build/target/release/farwarden-guardd /usr/local/bin/farwarden-guardd
 
 # Create data, socket and config directories owned by the non-root user.
@@ -36,13 +45,15 @@ COPY --chown=farwarden:farwarden --chmod=0640 config/guardd-inventory.example.ya
 
 USER farwarden
 
-# Default socket, admin socket, inventory, data dir and UIDs. Overridable via env.
+# Default socket and data dir. Overridable via env.
 ENV GUARDD_SOCKET=/run/farwarden/guardd.sock
 ENV GUARDD_ADMIN_SOCKET=/run/farwarden/guardd-admin.sock
 ENV GUARDD_DATA_DIR=/data
 ENV GUARDD_INVENTORY=/etc/farwarden/guardd-inventory.yaml
+# Gateway UID (uid 1000, the farwarden user). Admin UID is different (uid 1001)
+# so the admin socket is not accessible to the gateway process.
 ENV GUARDD_ALLOWED_UID=1000
-ENV GUARDD_ADMIN_UID=1000
+ENV GUARDD_ADMIN_UID=1001
 ENV GUARDD_APPROVAL_TTL=1800
 
 ENTRYPOINT ["/usr/local/bin/farwarden-guardd"]

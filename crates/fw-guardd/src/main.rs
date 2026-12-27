@@ -71,7 +71,7 @@ struct Args {
     inventory: PathBuf,
 
     /// Username of the gateway process (allowed to connect).
-    #[arg(long, env = "GUARDD_ALLOWED_USER")]
+    #[arg(long, env = "GUARDD_ALLOWED_USER", conflicts_with = "allowed_uid")]
     allowed_user: Option<String>,
 
     /// UID of the gateway process (allowed to connect).
@@ -79,12 +79,19 @@ struct Args {
     allowed_uid: Option<u32>,
 
     /// Username of the admin process (allowed to connect to the admin socket).
-    #[arg(long, env = "GUARDD_ADMIN_USER")]
+    #[arg(long, env = "GUARDD_ADMIN_USER", conflicts_with = "admin_uid")]
     admin_user: Option<String>,
 
     /// UID of the admin process (allowed to connect to the admin socket).
     #[arg(long, env = "GUARDD_ADMIN_UID")]
     admin_uid: Option<u32>,
+
+    /// Development and e2e only: allow the gateway (allowed) UID and the admin
+    /// UID to be the same. Without this flag guardd refuses to start when the
+    /// two UIDs are equal, because that would let the gateway connect to the
+    /// admin socket (SetKillswitch) too.
+    #[arg(long, env = "GUARDD_ALLOW_SAME_ADMIN_UID")]
+    allow_same_admin_uid: bool,
 
     /// Approval TTL in seconds.
     #[arg(long, default_value_t = 300, env = "GUARDD_APPROVAL_TTL")]
@@ -128,6 +135,22 @@ fn resolve_target_uid(
             "either --{flag_name}-user or --{flag_name}-uid must be specified"
         ))
     }
+}
+
+/// Validate that the gateway (allowed) UID and the admin UID are distinct.
+///
+/// If they are equal, the gateway process could connect to the admin socket and
+/// flip the killswitch, so guardd refuses to start unless `allow_same` is set
+/// (development and e2e only).
+fn check_uid_separation(allowed_uid: u32, admin_uid: u32, allow_same: bool) -> Result<(), String> {
+    if allowed_uid == admin_uid && !allow_same {
+        return Err(format!(
+            "refusing to start: allowed UID {allowed_uid} equals admin UID {admin_uid}; \
+             the gateway would be able to reach the admin socket. \
+             Pass --allow-same-admin-uid only for development and e2e."
+        ));
+    }
+    Ok(())
 }
 
 /// Validate and parse the configured socket mode.
@@ -244,6 +267,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let allowed_uid =
         resolve_target_uid(args.allowed_user.as_deref(), args.allowed_uid, "allowed")?;
     let admin_uid = resolve_target_uid(args.admin_user.as_deref(), args.admin_uid, "admin")?;
+
+    // Refuse to start when the gateway UID and the admin UID are the same:
+    // that would let the gateway process connect to the admin socket and flip
+    // the killswitch. Only --allow-same-admin-uid (development/e2e) permits it.
+    check_uid_separation(allowed_uid, admin_uid, args.allow_same_admin_uid)?;
 
     let socket_mode = parse_socket_mode(&args.socket_mode)?;
 
@@ -668,6 +696,105 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args.socket, PathBuf::from("/tmp/cli-test/guardd.sock"));
+    }
+
+    // --- UID separation check (gateway UID must differ from admin UID) ---
+
+    #[test]
+    fn same_allowed_and_admin_uid_is_rejected() {
+        let err = check_uid_separation(1000, 1000, false).unwrap_err();
+        assert!(
+            err.contains("refusing to start"),
+            "expected refusal, got: {err}"
+        );
+        assert!(
+            err.contains("1000"),
+            "expected the UID in the message, got: {err}"
+        );
+    }
+
+    #[test]
+    fn same_allowed_and_admin_uid_is_allowed_with_flag() {
+        check_uid_separation(1000, 1000, true).unwrap();
+    }
+
+    #[test]
+    fn distinct_uids_are_accepted_without_flag() {
+        check_uid_separation(1000, 1001, false).unwrap();
+        check_uid_separation(0, 1000, false).unwrap();
+    }
+
+    // --- clap conflicts_with: --allowed-user vs --allowed-uid, --admin-user vs --admin-uid ---
+
+    #[test]
+    fn allowed_user_and_allowed_uid_conflict() {
+        let err = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-user",
+            "farwarden-gateway",
+            "--allowed-uid",
+            "1000",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be used with"),
+            "expected a conflict error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn admin_user_and_admin_uid_conflict() {
+        let err = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+            "--admin-user",
+            "farwarden-admin",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be used with"),
+            "expected a conflict error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn user_and_uid_can_be_used_separately() {
+        // --allowed-user alone (admin-uid numeric) parses fine.
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-user",
+            "farwarden-gateway",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap();
+        assert_eq!(args.allowed_user.as_deref(), Some("farwarden-gateway"));
+        assert_eq!(args.admin_uid, Some(1001));
+
+        // --admin-user alone (allowed-uid numeric) parses fine.
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+            "--admin-user",
+            "farwarden-admin",
+        ])
+        .unwrap();
+        assert_eq!(args.allowed_uid, Some(1000));
+        assert_eq!(args.admin_user.as_deref(), Some("farwarden-admin"));
     }
 
     #[test]

@@ -18,6 +18,10 @@ This directory contains container and systemd service configurations for `farwar
 - The Unix domain sockets (`/run/farwarden/guardd.sock` and `/run/farwarden/guardd-admin.sock`) are created with mode `0600` (or `0660`).
 - Peer authentication relies on kernel `SO_PEERCRED` to verify that connecting processes belong to allowed user accounts (`--allowed-user` / `--admin-user` or `--allowed-uid` / `--admin-uid`).
 
+### Gateway UID and Admin UID Must Differ
+
+`guardd` refuses to start when the resolved gateway (allowed) UID equals the admin UID: with a single UID the gateway process could connect to the admin socket and flip the killswitch. Pass `--allow-same-admin-uid` (or `GUARDD_ALLOW_SAME_ADMIN_UID=1`) **only** for local development and e2e tests. Production defaults in `Dockerfile.guardd` and `docker-compose.yml` use `GUARDD_ALLOWED_UID=1000` and `GUARDD_ADMIN_UID=1001`.
+
 ## Docker Deployment
 
 ### Building Containers
@@ -34,3 +38,51 @@ See [`docker-compose.yml`](docker-compose.yml) for local development setup.
 ## Systemd Deployment
 
 See [`systemd/`](systemd/) for systemd unit files.
+
+### Creating the system users and the `farwarden` group
+
+[`systemd/sysusers.d/farwarden.conf`](systemd/sysusers.d/farwarden.conf) creates the
+three accounts and the shared group:
+
+```bash
+sudo systemd-sysusers deploy/systemd/sysusers.d/farwarden.conf
+```
+
+To make it apply automatically at boot (and on later `systemd-sysusers` runs), copy it
+into the system directory instead:
+
+```bash
+sudo cp deploy/systemd/sysusers.d/farwarden.conf /usr/lib/sysusers.d/farwarden.conf
+```
+
+It creates:
+
+- **`farwarden`** — the shared IPC **group** (not a login account). `guardd` creates its
+  gateway socket with mode `0660` and group `farwarden`, so the gateway — which is a
+  supplementary member of `farwarden` — can traverse `/run/farwarden` and connect. The
+  group grants no file access by itself: every sensitive file (audit DB, killswitch
+  state, approval key) is owner-only (`0700`) or `0640` at tightest, so group membership
+  never exposes secrets.
+- **`farwarden-guardd`** — the trusted core daemon. Primary group `farwarden` so it can
+  create the `0660` gateway socket; its data directory is `0700` owner-only.
+- **`farwarden-gateway`** — the Go control plane. Own group `farwarden-gateway` plus
+  `farwarden` as a supplementary group, so a compromised gateway cannot read guardd's
+  audit DB, killswitch state, or approval key.
+- **`farwarden-admin`** — the account allowed to connect to the admin socket
+  (`SetKillswitch`). This should be the **actual operations staff login**, not a service
+  account: it is the only identity that can flip the killswitch, so it must belong to a
+  human who is accountable for production changes. Do not share its credentials, and do
+  not run the gateway or any agent as this user.
+
+### Installing the units
+
+```bash
+sudo cp deploy/systemd/farwarden-guardd.service /etc/systemd/system/
+sudo cp deploy/systemd/farwarden-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now farwarden-guardd.service farwarden-gateway.service
+```
+
+`farwarden-guardd.service` resolves the gateway and admin accounts by name
+(`--allowed-user farwarden-gateway`, `--admin-user farwarden-admin`), so the sysusers.d
+file must be applied before the units are started.
