@@ -2,9 +2,11 @@
 # Multi-stage build: compile in a Rust builder, run in a minimal runtime.
 #
 # Security notes:
-#   - Runs as non-root (uid 1000).
+#   - Runs as non-root (uid 1000 farwarden-guardd, gid 1000 farwarden-guardd).
+#   - Belongs to gid 1001 farwarden-admin so it can chgrp the admin socket.
 #   - No shell in the runtime image.
-#   - Listens on a Unix domain socket with mode 0600.
+#   - Gateway socket: mode 0600.
+#   - Admin socket: mode 0660 in /run/farwarden-admin owned by farwarden-guardd:farwarden-admin (0750).
 #   - The builder uses the same Rust version as rust-toolchain.toml so the
 #     compiled binary matches what local development and CI produce.
 
@@ -28,31 +30,50 @@ RUN cargo build --release -p fw-guardd
 # ---- Runtime stage ----
 FROM debian:bookworm-slim AS runtime
 
-# Install CA certificates for TLS (if needed) and create non-root user.
+# Install CA certificates for TLS (if needed) and create non-root users & groups.
+# GID 1000: farwarden-guardd
+# GID 1001: farwarden-admin
+# GID 1002: farwarden-gateway
+# UID 1000: farwarden-guardd (primary group farwarden-guardd, supplemental group farwarden-admin)
+# UID 1001: farwarden-admin
+# UID 1002: farwarden-gateway
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1000 --create-home --shell /usr/sbin/nologin farwarden
+    && groupadd --gid 1000 farwarden-guardd \
+    && groupadd --gid 1001 farwarden-admin \
+    && groupadd --gid 1002 farwarden-gateway \
+    && useradd --uid 1000 --gid 1000 -G farwarden-admin --create-home --shell /usr/sbin/nologin farwarden-guardd \
+    && useradd --uid 1001 --gid 1001 -G farwarden-admin --create-home --shell /usr/sbin/nologin farwarden-admin \
+    && useradd --uid 1002 --gid 1002 --create-home --shell /usr/sbin/nologin farwarden-gateway
 
 WORKDIR /app
 COPY --from=builder /build/target/release/farwarden-guardd /usr/local/bin/farwarden-guardd
 
-# Create data, socket and config directories owned by the non-root user.
-RUN mkdir -p /data /run/farwarden /etc/farwarden \
-    && chown -R farwarden:farwarden /data /run/farwarden /etc/farwarden
+# Create data, socket and config directories owned by the appropriate users/groups.
+# /data: owned by farwarden-guardd:farwarden-guardd (0700)
+# /run/farwarden: owned by farwarden-guardd:farwarden-guardd (0755)
+# /run/farwarden-admin: owned by farwarden-guardd:farwarden-admin (0750)
+# /etc/farwarden: readable by guardd (0755)
+RUN mkdir -p /data /run/farwarden /run/farwarden-admin /etc/farwarden \
+    && chown -R farwarden-guardd:farwarden-guardd /data /run/farwarden /etc/farwarden \
+    && chmod 0700 /data \
+    && chmod 0755 /run/farwarden \
+    && chown farwarden-guardd:farwarden-admin /run/farwarden-admin \
+    && chmod 0750 /run/farwarden-admin
 
-COPY --chown=farwarden:farwarden --chmod=0640 config/guardd-inventory.example.yaml /etc/farwarden/guardd-inventory.yaml
+COPY --chown=farwarden-guardd:farwarden-guardd --chmod=0640 config/guardd-inventory.example.yaml /etc/farwarden/guardd-inventory.yaml
 
-USER farwarden
+USER farwarden-guardd
 
 # Default socket and data dir. Overridable via env.
 ENV GUARDD_SOCKET=/run/farwarden/guardd.sock
-ENV GUARDD_ADMIN_SOCKET=/run/farwarden/guardd-admin.sock
+ENV GUARDD_ADMIN_SOCKET=/run/farwarden-admin/guardd-admin.sock
+ENV GUARDD_ADMIN_SOCKET_GROUP=farwarden-admin
 ENV GUARDD_DATA_DIR=/data
 ENV GUARDD_INVENTORY=/etc/farwarden/guardd-inventory.yaml
-# Gateway UID (uid 1000, the farwarden user). Admin UID is different (uid 1001)
-# so the admin socket is not accessible to the gateway process.
-ENV GUARDD_ALLOWED_UID=1000
+# Gateway UID (uid 1002). Admin UID (uid 1001).
+ENV GUARDD_ALLOWED_UID=1002
 ENV GUARDD_ADMIN_UID=1001
 ENV GUARDD_APPROVAL_TTL=1800
 

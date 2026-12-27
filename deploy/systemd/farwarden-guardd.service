@@ -13,6 +13,7 @@ Type=simple
 # prevents group access to /var/lib/farwarden-guardd.
 User=farwarden-guardd
 Group=farwarden
+SupplementaryGroups=farwarden-admin
 # Optional environment overrides: set GUARDD_APPROVAL_KEY_FILE=/etc/farwarden/guardd-approval.key
 # (mode 0400, owned by farwarden-guardd). The gateway and admin accounts are
 # resolved by username via getpwnam at startup.
@@ -29,8 +30,10 @@ RestrictSUIDSGID=true
 RestrictRealtime=true
 LockPersonality=true
 MemoryDenyWriteExecute=true
-# Runtime directory for the socket (mode 0750 so group farwarden can traverse).
-RuntimeDirectory=farwarden
+# Runtime directories for gateway and admin sockets (mode 0750).
+# systemd creates /run/farwarden (owner: farwarden-guardd:farwarden) and
+# /run/farwarden-admin (owner: farwarden-guardd:farwarden-admin).
+RuntimeDirectory=farwarden farwarden-admin
 RuntimeDirectoryMode=0750
 # Data directory for the audit DB and killswitch state (owner-only 0700).
 StateDirectory=farwarden-guardd
@@ -38,7 +41,8 @@ StateDirectoryMode=0700
 
 ExecStart=/usr/local/bin/farwarden-guardd \
     --socket /run/farwarden/guardd.sock \
-    --admin-socket /run/farwarden/guardd-admin.sock \
+    --admin-socket /run/farwarden-admin/guardd-admin.sock \
+    --admin-socket-group farwarden-admin \
     --socket-mode 0660 \
     --inventory /etc/farwarden/guardd-inventory.yaml \
     --allowed-user farwarden-gateway \

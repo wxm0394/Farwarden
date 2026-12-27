@@ -53,10 +53,14 @@ struct Args {
     /// Unix domain socket path for the admin service (SetKillswitch only).
     #[arg(
         long,
-        default_value = "/run/farwarden/guardd-admin.sock",
+        default_value = "/run/farwarden-admin/guardd-admin.sock",
         env = "GUARDD_ADMIN_SOCKET"
     )]
     admin_socket: PathBuf,
+
+    /// Group name or GID for the admin socket file ownership (chgrp, mode 0660).
+    #[arg(long, env = "GUARDD_ADMIN_SOCKET_GROUP")]
+    admin_socket_group: Option<String>,
 
     /// Data directory for audit DB and killswitch state.
     #[arg(
@@ -227,8 +231,24 @@ fn init_logging(level: &str) {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
-/// Bind a Unix socket, removing any stale socket file first, and set its mode.
-fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
+/// Resolve a group name or GID string to a `Gid`.
+fn resolve_group(group: &str) -> Result<nix::unistd::Gid, String> {
+    if let Ok(gid) = group.parse::<u32>() {
+        Ok(nix::unistd::Gid::from_raw(gid))
+    } else {
+        match nix::unistd::Group::from_name(group) {
+            Ok(Some(grp)) => Ok(grp.gid),
+            Ok(None) | Err(nix::errno::Errno::ENOENT) => {
+                Err(format!("unknown group '{group}': group does not exist"))
+            }
+            Err(e) => Err(format!("failed to lookup group '{group}': {e}")),
+        }
+    }
+}
+
+/// Bind a Unix socket with a strict umask to prevent any permissive permissions window,
+/// then optionally set explicit mode and group ownership (chgrp).
+fn bind_socket(path: &PathBuf, mode: u32, group: Option<&str>) -> Result<UnixListener, String> {
     if path.exists() {
         std::fs::remove_file(path)
             .map_err(|e| format!("failed to remove stale socket {}: {e}", path.display()))?;
@@ -241,8 +261,29 @@ fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
             )
         })?;
     }
-    let listener = UnixListener::bind(path)
-        .map_err(|e| format!("failed to bind Unix socket {}: {e}", path.display()))?;
+
+    // Set restrictive umask (0077 -> socket created as 0700 max) before bind to prevent
+    // any window where group/world could access the socket before chmod/chgrp.
+    let old_umask = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
+    let bind_result = UnixListener::bind(path);
+    nix::sys::stat::umask(old_umask);
+
+    let listener =
+        bind_result.map_err(|e| format!("failed to bind Unix socket {}: {e}", path.display()))?;
+
+    // Perform chgrp if a group was specified.
+    if let Some(group_str) = group {
+        let gid = resolve_group(group_str)?;
+        nix::unistd::chown(path, None, Some(gid)).map_err(|e| {
+            format!(
+                "failed to chgrp socket {} to group '{group_str}' (GID {}): {e}",
+                path.display(),
+                gid.as_raw()
+            )
+        })?;
+    }
+
+    // Set explicit permissions (e.g. 0600 or 0660).
     let mut perms = std::fs::metadata(path)
         .map_err(|e| format!("failed to stat socket {}: {e}", path.display()))?
         .permissions();
@@ -253,7 +294,13 @@ fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
             path.display()
         )
     })?;
-    info!("listening on {} (mode {:04o})", path.display(), mode);
+
+    info!(
+        "listening on {} (mode {:04o}{})",
+        path.display(),
+        mode,
+        group.map_or(String::new(), |g| format!(", group {g}"))
+    );
     Ok(listener)
 }
 
@@ -352,7 +399,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let admin_service = AdminService::new(service.audit_arc(), service.killswitch_arc());
 
     // Prepare the gateway socket.
-    let gateway_listener = bind_socket(&args.socket, socket_mode)?;
+    let gateway_listener = bind_socket(&args.socket, socket_mode, None)?;
     gateway_listener.set_nonblocking(true).map_err(|e| {
         format!(
             "failed to set socket {} non-blocking: {e}",
@@ -366,8 +413,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
 
-    // Prepare the admin socket (mode 0600, admin UID only).
-    let admin_listener = bind_socket(&args.admin_socket, 0o600)?;
+    // Prepare the admin socket:
+    // If --admin-socket-group is specified, mode is 0660 and socket is chgrp'd to that group;
+    // otherwise mode defaults to 0600 (owner only). Peer UID check always enforces admin_uid.
+    let (admin_mode, admin_grp) = if let Some(grp) = &args.admin_socket_group {
+        (0o660, Some(grp.as_str()))
+    } else {
+        (0o600, None)
+    };
+    let admin_listener = bind_socket(&args.admin_socket, admin_mode, admin_grp)?;
     admin_listener.set_nonblocking(true).map_err(|e| {
         format!(
             "failed to set socket {} non-blocking: {e}",

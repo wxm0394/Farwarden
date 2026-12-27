@@ -13,14 +13,24 @@ This directory contains container and systemd service configurations for `farwar
    - Any bit outside `0o640` (such as world-readable `0604`, `0644`, or write permissions for group/others) causes `guardd` to reject startup immediately.
    - When mounting an external inventory file into a Docker container, ensure it is created with `umask 077`, `chmod 0640`, and owned by the runtime container UID.
 
-### Socket Permissions
+### Socket Permissions and Group Separation
 
-- The Unix domain sockets (`/run/farwarden/guardd.sock` and `/run/farwarden/guardd-admin.sock`) are created with mode `0600` (or `0660`).
+- The gateway Unix domain socket (`/run/farwarden/guardd.sock`) is created with mode `0660` under directory `/run/farwarden` (mode `0750`, `farwarden-guardd:farwarden`).
+- The admin Unix domain socket (`/run/farwarden-admin/guardd-admin.sock`) is created under a separate directory `/run/farwarden-admin` (mode `0750`, `farwarden-guardd:farwarden-admin`), set to mode `0660`, and `chgrp`ed to `farwarden-admin` via `--admin-socket-group farwarden-admin` (`GUARDD_ADMIN_SOCKET_GROUP=farwarden-admin`). `farwarden-guardd` is a member of group `farwarden-admin`.
+- The gateway account (`farwarden-gateway`) is **not** a member of group `farwarden-admin`, preventing OS-level directory and file permission access to the admin socket.
 - Peer authentication relies on kernel `SO_PEERCRED` to verify that connecting processes belong to allowed user accounts (`--allowed-user` / `--admin-user` or `--allowed-uid` / `--admin-uid`).
+
+### Multi-User Administration CLI Usage
+
+When operating as an admin user (e.g., `farwarden-admin` or member of group `farwarden-admin`), specify both `--socket` (gateway socket for queries) and `--admin-socket` (admin socket for killswitch modifications):
+
+```bash
+farwarden --admin-socket /run/farwarden-admin/guardd-admin.sock killswitch set true "Emergency lock down"
+```
 
 ### Gateway UID and Admin UID Must Differ
 
-`guardd` refuses to start when the resolved gateway (allowed) UID equals the admin UID: with a single UID the gateway process could connect to the admin socket and flip the killswitch. Pass `--allow-same-admin-uid` (or `GUARDD_ALLOW_SAME_ADMIN_UID=1`) **only** for local development and e2e tests. Production defaults in `Dockerfile.guardd` and `docker-compose.yml` use `GUARDD_ALLOWED_UID=1000` and `GUARDD_ADMIN_UID=1001`.
+`guardd` refuses to start when the resolved gateway (allowed) UID equals the admin UID: with a single UID the gateway process could connect to the admin socket and flip the killswitch. Pass `--allow-same-admin-uid` (or `GUARDD_ALLOW_SAME_ADMIN_UID=1`) **only** for single-machine development and e2e tests. Production defaults in `Dockerfile.guardd` and `docker-compose.yml` use gateway UID `1002`, admin UID `1001`, and guardd UID `1000` with group `farwarden-admin` (`1001`).
 
 ## Docker Deployment
 
