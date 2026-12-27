@@ -38,7 +38,7 @@ COPY --from=builder /build/target/release/farwarden-guardd /usr/local/bin/farwar
 RUN mkdir -p /data /run/farwarden /etc/farwarden \
     && chown -R farwarden:farwarden /data /run/farwarden /etc/farwarden
 
-COPY --chown=farwarden:farwarden config/guardd-inventory.example.yaml /etc/farwarden/guardd-inventory.yaml
+COPY --chown=farwarden:farwarden --chmod=0640 config/guardd-inventory.example.yaml /etc/farwarden/guardd-inventory.yaml
 
 USER farwarden
 
