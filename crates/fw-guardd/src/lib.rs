@@ -34,12 +34,13 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod inventory;
 pub mod killswitch;
 pub mod peer;
 pub mod server;
 
 pub mod guard {
-    tonic::include_proto!("farwarden.guard.v1");
+    tonic::include_proto!("farwarden.guard.v2");
 }
 
 pub use fw_audit::AuditStore;

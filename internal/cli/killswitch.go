@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 )
 
 // newKillswitchCmd builds the killswitch subcommand.
@@ -25,7 +25,7 @@ func newKillswitchCmd(cfg *Config) *cobra.Command {
 					return err
 				}
 				defer func() { _ = guard.Close() }()
-				ks, err := guard.GetKillswitch(ctx, &guardv1.GetKillswitchRequest{})
+				ks, err := guard.GetKillswitch(ctx, &guardv2.GetKillswitchRequest{})
 				if err != nil {
 					return fmt.Errorf("guardd unreachable: %w", err)
 				}
@@ -39,14 +39,15 @@ func newKillswitchCmd(cfg *Config) *cobra.Command {
 			Args:  cobra.ExactArgs(2),
 			RunE: func(_ *cobra.Command, args []string) error {
 				ctx := context.Background()
-				guard, err := connectGuard(ctx, cfg.SocketPath)
+				// SetKillswitch is only reachable through the admin socket.
+				admin, err := connectAdminGuard(ctx, cfg.AdminSocketPath)
 				if err != nil {
 					return err
 				}
-				defer func() { _ = guard.Close() }()
+				defer func() { _ = admin.Close() }()
 				enabled := args[0] == "true" || args[0] == "1" || args[0] == "on"
 				reason := args[1]
-				ks, err := guard.SetKillswitch(ctx, &guardv1.SetKillswitchRequest{
+				ks, err := admin.SetKillswitch(ctx, &guardv2.SetKillswitchRequest{
 					Enabled: enabled,
 					Reason:  reason,
 				})

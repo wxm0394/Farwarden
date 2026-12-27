@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 	"github.com/wxm0394/Farwarden/internal/executors"
 	"github.com/wxm0394/Farwarden/internal/inventory"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
@@ -18,68 +18,68 @@ import (
 // guardd. The gateway must fail closed (deny) in this case.
 type failingGuard struct{}
 
-func (failingGuard) Decide(context.Context, *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
+func (failingGuard) Decide(context.Context, *guardv2.DecideRequest) (*guardv2.DecideResponse, error) {
 	return nil, errors.New("guardd unreachable")
 }
-func (failingGuard) Append(context.Context, *guardv1.AppendRequest) (*guardv1.AppendResponse, error) {
+func (failingGuard) ReportExecution(context.Context, *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error) {
 	return nil, errors.New("guardd unreachable")
 }
-func (failingGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error) {
+func (failingGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
 	return nil, errors.New("guardd unreachable")
 }
 
 // allowGuard is a GuardClient that always allows read-only actions.
 type allowGuard struct{}
 
-func (allowGuard) Decide(_ context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
-	return &guardv1.DecideResponse{
-		Decision: &guardv1.Decision{
-			Verdict: guardv1.Decision_VERDICT_ALLOW,
+func (allowGuard) Decide(_ context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error) {
+	return &guardv2.DecideResponse{
+		Decision: &guardv2.Decision{
+			Verdict: guardv2.Decision_VERDICT_ALLOW,
 			Reason:  "allowed",
 		},
 	}, nil
 }
-func (allowGuard) Append(context.Context, *guardv1.AppendRequest) (*guardv1.AppendResponse, error) {
-	return &guardv1.AppendResponse{Index: 1, RecordHash: "abc"}, nil
+func (allowGuard) ReportExecution(context.Context, *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error) {
+	return &guardv2.ReportExecutionResponse{}, nil
 }
-func (allowGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error) {
-	return &guardv1.GetKillswitchResponse{Enabled: false}, nil
+func (allowGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
+	return &guardv2.GetKillswitchResponse{Enabled: false}, nil
 }
 
 // denyGuard is a GuardClient that always denies.
 type denyGuard struct{}
 
-func (denyGuard) Decide(_ context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
-	return &guardv1.DecideResponse{
-		Decision: &guardv1.Decision{
-			Verdict: guardv1.Decision_VERDICT_DENY,
+func (denyGuard) Decide(_ context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error) {
+	return &guardv2.DecideResponse{
+		Decision: &guardv2.Decision{
+			Verdict: guardv2.Decision_VERDICT_DENY,
 			Reason:  "forbidden action",
 		},
 	}, nil
 }
-func (denyGuard) Append(context.Context, *guardv1.AppendRequest) (*guardv1.AppendResponse, error) {
-	return &guardv1.AppendResponse{Index: 1, RecordHash: "abc"}, nil
+func (denyGuard) ReportExecution(context.Context, *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error) {
+	return &guardv2.ReportExecutionResponse{}, nil
 }
-func (denyGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error) {
-	return &guardv1.GetKillswitchResponse{Enabled: false}, nil
+func (denyGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
+	return &guardv2.GetKillswitchResponse{Enabled: false}, nil
 }
 
 // needsApprovalGuard is a GuardClient that always returns NEEDS_APPROVAL.
 type needsApprovalGuard struct{}
 
-func (needsApprovalGuard) Decide(_ context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
-	return &guardv1.DecideResponse{
-		Decision: &guardv1.Decision{
-			Verdict: guardv1.Decision_VERDICT_NEEDS_APPROVAL,
+func (needsApprovalGuard) Decide(_ context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error) {
+	return &guardv2.DecideResponse{
+		Decision: &guardv2.Decision{
+			Verdict: guardv2.Decision_VERDICT_NEEDS_APPROVAL,
 			Reason:  "needs approval",
 		},
 	}, nil
 }
-func (needsApprovalGuard) Append(context.Context, *guardv1.AppendRequest) (*guardv1.AppendResponse, error) {
-	return &guardv1.AppendResponse{Index: 1, RecordHash: "abc"}, nil
+func (needsApprovalGuard) ReportExecution(context.Context, *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error) {
+	return &guardv2.ReportExecutionResponse{}, nil
 }
-func (needsApprovalGuard) GetKillswitch(context.Context, *guardv1.GetKillswitchRequest) (*guardv1.GetKillswitchResponse, error) {
-	return &guardv1.GetKillswitchResponse{Enabled: false}, nil
+func (needsApprovalGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
+	return &guardv2.GetKillswitchResponse{Enabled: false}, nil
 }
 
 func testInventory() *inventory.Inventory {

@@ -91,7 +91,13 @@ Binaries produced:
 
 ```bash
 # Run guardd (in one terminal)
-sudo -u farwarden-guardd ./bin/farwarden-guardd --socket /run/farwarden/guardd.sock --data-dir /var/lib/farwarden-guardd
+sudo -u farwarden-guardd ./bin/farwarden-guardd \
+  --socket /run/farwarden/guardd.sock \
+  --admin-socket /run/farwarden/guardd-admin.sock \
+  --inventory config/guardd-inventory.example.yaml \
+  --allowed-uid 1000 \
+  --admin-uid 1000 \
+  --data-dir /var/lib/farwarden-guardd
 
 # Run gateway (in another terminal, dry-run by default)
 ./bin/farwarden gateway serve --dry-run
@@ -126,7 +132,9 @@ Each module's docs include an **"Unimplemented Checklist"** with numbered TODOs.
 
 All configs in `config/` are `.example.yaml` — copy and edit locally (never commit real secrets).
 
-- `config/inventory.example.yaml` — Device inventory with tiers
+- `config/inventory.example.yaml` — Gateway device inventory (with name, address, labels, tier strings like `tier0`)
+- `config/guardd-inventory.example.yaml` — Guardd authoritative inventory (minimal `id` and integer `tier: 0/1/2`)
+- `scripts/convert_inventory.py` — Inventory conversion script between Gateway and Guardd formats (`python scripts/convert_inventory.py check ...`)
 - `config/policy.example.yaml` — Policy overrides (advisory; `FORBIDDEN` is hardcoded in guardd)
 - `config/approvals.example.yaml` — Approval channel config (ntfy/Telegram/Slack placeholders)
 

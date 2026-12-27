@@ -7,23 +7,23 @@ import (
 	"path/filepath"
 	"testing"
 
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 )
 
 // fakeGuard is an injectable guardd stand-in for exit-code tests. It returns
 // the canned decision without touching a socket.
 type fakeGuard struct {
-	decision *guardv1.Decision
+	decision *guardv2.Decision
 }
 
-func (f *fakeGuard) Decide(_ context.Context, _ *guardv1.DecideRequest) (*guardv1.DecideResponse, error) {
-	return &guardv1.DecideResponse{Decision: f.decision}, nil
+func (f *fakeGuard) Decide(_ context.Context, _ *guardv2.DecideRequest) (*guardv2.DecideResponse, error) {
+	return &guardv2.DecideResponse{Decision: f.decision}, nil
 }
 func (f *fakeGuard) Close() error { return nil }
 
 // setupExitCodeTest wires a temp inventory + runbooks dir and injects the fake
 // guard client, then returns the config and the runbook name to run.
-func setupExitCodeTest(t *testing.T, decision *guardv1.Decision) (*Config, string) {
+func setupExitCodeTest(t *testing.T, decision *guardv2.Decision) (*Config, string) {
 	t.Helper()
 	dir := t.TempDir()
 	inv := writeInventory(t, dir)
@@ -52,18 +52,18 @@ func setupExitCodeTest(t *testing.T, decision *guardv1.Decision) (*Config, strin
 func TestRunRunbookExitCodes(t *testing.T) {
 	cases := []struct {
 		name    string
-		verdict guardv1.Decision_Verdict
+		verdict guardv2.Decision_Verdict
 		reason  string
 		want    int
 	}{
-		{"ALLOW", guardv1.Decision_VERDICT_ALLOW, "allowed", 0},
-		{"NEEDS_APPROVAL", guardv1.Decision_VERDICT_NEEDS_APPROVAL, "needs approval", 3},
-		{"DENY", guardv1.Decision_VERDICT_DENY, "forbidden", 4},
-		{"UNSPECIFIED unknown verdict", guardv1.Decision_VERDICT_UNSPECIFIED, "unknown", 4},
+		{"ALLOW", guardv2.Decision_VERDICT_ALLOW, "allowed", 0},
+		{"NEEDS_APPROVAL", guardv2.Decision_VERDICT_NEEDS_APPROVAL, "needs approval", 3},
+		{"DENY", guardv2.Decision_VERDICT_DENY, "forbidden", 4},
+		{"UNSPECIFIED unknown verdict", guardv2.Decision_VERDICT_UNSPECIFIED, "unknown", 4},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, rbName := setupExitCodeTest(t, &guardv1.Decision{
+			cfg, rbName := setupExitCodeTest(t, &guardv2.Decision{
 				Verdict: tc.verdict,
 				Reason:  tc.reason,
 			})

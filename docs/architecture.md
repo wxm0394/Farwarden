@@ -55,7 +55,7 @@ graph TD
 | Component | Responsibility |
 |-----------|----------------|
 | `guardclient` | Fail-closed gRPC client for guardd. Every call must succeed or the action is denied. |
-| `inventory` | Strict YAML device inventory. Validates all fields; no shell interpolation. |
+| `inventory` | Strict YAML device inventory for gateway (`INVENTORY_PATH`). Validates all fields; no shell interpolation. |
 | `runbooks` | Declarative, risk-graded runbooks. Steps reference named actions, never shell commands. |
 | `executors` | Dry-run action executors. Never mutate; never use a shell. |
 | `approval` | Opens approval flows with guardd, delivers via channels, forwards credentials verbatim. |
@@ -145,7 +145,8 @@ Farwarden/
 │   └── cli/
 ├── cmd/farwarden/            # CLI entrypoint
 ├── config/                   # Config examples
-│   ├── inventory.example.yaml
+│   ├── inventory.example.yaml # Gateway inventory example
+│   ├── guardd-inventory.example.yaml # Guardd inventory example
 │   ├── policy.example.yaml
 │   ├── approvals.example.yaml
 │   └── runbooks/
@@ -166,3 +167,18 @@ Farwarden/
 │   └── adr/
 └── test/e2e/                 # End-to-end tests
 ```
+
+---
+
+## Dual Inventory Formats
+
+Farwarden uses two complementary inventory definitions:
+1. **Guardd Authoritative Inventory** (`config/guardd-inventory.example.yaml`, read by `farwarden-guardd` via `GUARDD_INVENTORY`):
+   - Used for zero-trust tier resolution on the trusted side.
+   - Minimal schema: `devices: [{id: string, tier: int (0|1|2)}]`.
+   - Strictly enforced permissions: file permissions `mode & !0o640 == 0` (max 0640) and must be owned by EUID.
+2. **Gateway Device Inventory** (`config/inventory.example.yaml`, read by `farwarden-gateway` via `INVENTORY_PATH`):
+   - Used by control plane for device routing and labeling.
+   - Full schema: `devices: [{id, name, tier: "tier0"|"tier1"|"tier2", address, labels}]`.
+
+Use `python scripts/convert_inventory.py convert ...` to convert gateway inventory to guardd inventory, and `farwarden inventory check --guardd-inventory ...` or `python scripts/convert_inventory.py check ...` to validate consistency between the two.

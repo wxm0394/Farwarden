@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 )
 
 // newAuditCmd builds the audit subcommand.
@@ -25,7 +25,7 @@ func newAuditCmd(cfg *Config) *cobra.Command {
 					return err
 				}
 				defer func() { _ = guard.Close() }()
-				resp, err := guard.VerifyChain(ctx, &guardv1.VerifyChainRequest{})
+				resp, err := guard.VerifyChain(ctx, &guardv2.VerifyChainRequest{})
 				if err != nil {
 					return fmt.Errorf("guardd unreachable: %w", err)
 				}

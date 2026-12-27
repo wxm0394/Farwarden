@@ -9,3 +9,9 @@ lint:
 breaking:
   use:
     - FILE
+  # The v1 contract is intentionally deleted in favor of farwarden.guard.v2
+  # (device_id instead of device_tier, ReportExecution instead of Append, and
+  # the admin/gateway service split). Exempt the deleted v1 package from the
+  # breaking check so the intentional removal does not fail CI.
+  ignore:
+    - farwarden/guard/v1

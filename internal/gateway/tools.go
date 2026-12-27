@@ -7,8 +7,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
-	"github.com/wxm0394/Farwarden/internal/inventory"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
 )
 
@@ -171,25 +170,23 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 		return toolError(fmt.Sprintf("runbook %q not found", rbName)), nil
 	}
 
-	tier := tierToProto(device.Tier)
-	actor := &guardv1.Actor{Id: "mcp-agent", Name: "MCP Agent"}
+	actor := &guardv2.Actor{Id: "mcp-agent", Name: "MCP Agent"}
 
 	// Authorize the runbook as a whole. The action name is the canonical
-	// "runbook:<name>" form that the policy engine grades.
+	// "runbook:<name>" form that the policy engine grades. guardd maps the
+	// device id to its tier internally.
 	runbookAction := "runbook:" + rb.Name
-	dec, err := g.guard.Decide(ctx, &guardv1.DecideRequest{
-		Actor:      actor,
-		Action:     &guardv1.Action{Name: runbookAction, ParamSummary: summarizeParams(nil)},
-		DeviceTier: tier,
+	dec, err := g.guard.Decide(ctx, &guardv2.DecideRequest{
+		Actor:    actor,
+		Action:   &guardv2.Action{Name: runbookAction, ParamSummary: summarizeParams(nil)},
+		DeviceId: deviceID,
 	})
 	if err != nil {
-		g.audit(ctx, "decision", fmt.Sprintf("runbook=%s verdict=deny reason=guardd_unreachable", rb.Name))
 		//nolint:nilerr // toolError returns a protocol error result, not a Go error
 		return toolError(fmt.Sprintf("runbook %q: guardd unreachable; runbook denied (fail-closed)", rb.Name)), nil
 	}
 	verdict := dec.GetDecision().GetVerdict()
-	if verdict != guardv1.Decision_VERDICT_ALLOW {
-		g.audit(ctx, "decision", fmt.Sprintf("runbook=%s verdict=%s reason=%s", rb.Name, verdict, dec.GetDecision().GetReason()))
+	if verdict != guardv2.Decision_VERDICT_ALLOW {
 		return toolResult(fmt.Sprintf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, verdict, dec.GetDecision().GetReason())), nil
 	}
 
@@ -209,7 +206,6 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 			continue
 		}
 		fmt.Fprintf(&b, "step %d (%s): %s\n", i, step.Action, res.Summary)
-		g.audit(ctx, "execution", fmt.Sprintf("runbook=%s step=%d action=%s ok=%t", rb.Name, i, step.Action, res.OK))
 	}
 	return toolResult(b.String()), nil
 }
@@ -248,25 +244,11 @@ func killswitchGetTool() *mcp.Tool {
 
 // handleKillswitchGet implements killswitch_get.
 func (g *Gateway) handleKillswitchGet(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	ks, err := g.guard.GetKillswitch(ctx, &guardv1.GetKillswitchRequest{})
+	ks, err := g.guard.GetKillswitch(ctx, &guardv2.GetKillswitchRequest{})
 	if err != nil {
 		return toolError(fmt.Sprintf("guardd unreachable: %v", err)), nil
 	}
 	return toolResult(fmt.Sprintf("killswitch enabled=%t changed_at=%d", ks.GetEnabled(), ks.GetChangedAt())), nil
-}
-
-// tierToProto maps an inventory tier to the proto DeviceTier enum.
-func tierToProto(tier inventory.DeviceTier) guardv1.DeviceTier {
-	switch tier {
-	case inventory.Tier0:
-		return guardv1.DeviceTier_DEVICE_TIER_0
-	case inventory.Tier1:
-		return guardv1.DeviceTier_DEVICE_TIER_1
-	case inventory.Tier2:
-		return guardv1.DeviceTier_DEVICE_TIER_2
-	default:
-		return guardv1.DeviceTier_DEVICE_TIER_UNSPECIFIED
-	}
 }
 
 // summarizeParams produces a stable, non-secret summary of step params.

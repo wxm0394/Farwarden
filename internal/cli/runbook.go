@@ -7,8 +7,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	guardv1 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v1"
-	"github.com/wxm0394/Farwarden/internal/inventory"
+	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
 )
 
@@ -31,7 +30,7 @@ func (e *ExitError) Error() string {
 
 // runbookGuard is the guardd surface that `runbook run` needs.
 type runbookGuard interface {
-	Decide(ctx context.Context, req *guardv1.DecideRequest) (*guardv1.DecideResponse, error)
+	Decide(ctx context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error)
 	Close() error
 }
 
@@ -133,23 +132,28 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	}
 	defer func() { _ = guard.Close() }()
 
-	tier := tierToProto(device.Tier)
-	actor := &guardv1.Actor{Id: "cli-operator", Name: "CLI Operator"}
+	actor := &guardv2.Actor{Id: "cli-operator", Name: "CLI Operator"}
 
 	// Authorize the runbook as a whole. The action name is the canonical
-	// "runbook:<name>" form that the policy engine grades.
+	// "runbook:<name>" form that the policy engine grades. guardd maps the
+	// device id to its tier internally.
 	runbookAction := "runbook:" + rb.Name
-	dec, err := guard.Decide(ctx, &guardv1.DecideRequest{
-		Actor:      actor,
-		Action:     &guardv1.Action{Name: runbookAction, ParamSummary: summarizeParams(nil)},
-		DeviceTier: tier,
+	dec, err := guard.Decide(ctx, &guardv2.DecideRequest{
+		Actor:    actor,
+		Action:   &guardv2.Action{Name: runbookAction, ParamSummary: summarizeParams(nil)},
+		DeviceId: deviceID,
 	})
 	if err != nil {
 		return fmt.Errorf("runbook %q: guardd unreachable; runbook denied (fail-closed): %w", rb.Name, err)
 	}
 	verdict := dec.GetDecision().GetVerdict()
-	if verdict != guardv1.Decision_VERDICT_ALLOW {
+	if verdict != guardv2.Decision_VERDICT_ALLOW {
 		fmt.Printf("runbook %q on %s (tier=%s): %s (%s)\n", rb.Name, device.ID, device.Tier, verdict, dec.GetDecision().GetReason())
+		// For NEEDS_APPROVAL, surface the approval id and request hash so an
+		// operator can compute a credential with `farwarden approval sign`.
+		if verdict == guardv2.Decision_VERDICT_NEEDS_APPROVAL {
+			fmt.Printf("approval_id=%s request_hash=%s\n", dec.GetDecision().GetApprovalId(), dec.GetDecision().GetRequestHash())
+		}
 		// Report the verdict as an ExitError so main() can exit with the
 		// right code. Never os.Exit here: that would kill the test binary.
 		return exitCodeForVerdict(verdict)
@@ -178,30 +182,16 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 // `farwarden runbook run`. Any verdict other than ALLOW is a failure from
 // the operator's point of view, so unknown verdicts fall back to DENY (4)
 // rather than silently reporting success.
-func exitCodeForVerdict(verdict guardv1.Decision_Verdict) *ExitError {
+func exitCodeForVerdict(verdict guardv2.Decision_Verdict) *ExitError {
 	switch verdict {
-	case guardv1.Decision_VERDICT_ALLOW:
+	case guardv2.Decision_VERDICT_ALLOW:
 		return nil // ALLOW is not an error: exit 0
-	case guardv1.Decision_VERDICT_NEEDS_APPROVAL:
+	case guardv2.Decision_VERDICT_NEEDS_APPROVAL:
 		return &ExitError{Code: 3, Msg: verdict.String()}
-	case guardv1.Decision_VERDICT_DENY:
+	case guardv2.Decision_VERDICT_DENY:
 		return &ExitError{Code: 4, Msg: verdict.String()}
 	default:
 		return &ExitError{Code: 4, Msg: verdict.String()}
-	}
-}
-
-// tierToProto maps an inventory tier to the proto DeviceTier enum.
-func tierToProto(tier inventory.DeviceTier) guardv1.DeviceTier {
-	switch tier {
-	case inventory.Tier0:
-		return guardv1.DeviceTier_DEVICE_TIER_0
-	case inventory.Tier1:
-		return guardv1.DeviceTier_DEVICE_TIER_1
-	case inventory.Tier2:
-		return guardv1.DeviceTier_DEVICE_TIER_2
-	default:
-		return guardv1.DeviceTier_DEVICE_TIER_UNSPECIFIED
 	}
 }
 

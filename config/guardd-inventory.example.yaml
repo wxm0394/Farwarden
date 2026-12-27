@@ -1,0 +1,13 @@
+# Farwarden guardd device inventory example.
+# Copy to config/guardd-inventory.yaml and customize.
+# Used strictly by farwarden-guardd to resolve device criticality tiers.
+# Guardd inventory only contains 'id' and numeric 'tier' (0, 1, or 2).
+devices:
+  - id: web-01
+    tier: 0
+  - id: db-01
+    tier: 0
+  - id: dev-01
+    tier: 1
+  - id: ci-runner-01
+    tier: 2
