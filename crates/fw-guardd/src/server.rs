@@ -1404,4 +1404,66 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn issue_credential_rollback_on_failure() {
+        let key = vec![0x99u8; 32];
+        let (dir, svc) = test_service("issue-rollback", Some(key.clone()));
+
+        let req_app = svc
+            .request_approval(Request::new(guard::RequestApprovalRequest {
+                actor: Some(guard::Actor {
+                    id: "admin".into(),
+                    name: "Admin".into(),
+                }),
+                action: Some(guard::Action {
+                    name: "runbook:deploy_release".into(),
+                    declared_risk: 0,
+                    param_summary: "".into(),
+                }),
+                device_id: "prod-01".into(),
+                context: "deploy".into(),
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .decision
+            .unwrap();
+
+        let mac = compute_approval_mac(&key, &req_app.approval_id, &req_app.request_hash, &[]);
+        svc.approve(Request::new(guard::ApproveRequest {
+            approval_id: req_app.approval_id.clone(),
+            credential: Some(guard::ApprovalCredential {
+                token: mac.to_vec(),
+                nonce: vec![],
+            }),
+        }))
+        .await
+        .unwrap();
+
+        // 1. Attempt issuance with ttl_seconds = 0 (fails in DummyBroker).
+        let fail_res = svc
+            .issue_credential(Request::new(guard::IssueCredentialRequest {
+                action_name: "runbook:deploy_release".into(),
+                device_id: "prod-01".into(),
+                ttl_seconds: 0,
+                approval_id: req_app.approval_id.clone(),
+            }))
+            .await;
+        assert!(fail_res.is_err(), "issuance with 0 TTL must fail");
+
+        // 2. Because the issuance failed, the approval must have been unconsumed (rolled back).
+        // A second issuance attempt with valid TTL must succeed.
+        let ok_res = svc
+            .issue_credential(Request::new(guard::IssueCredentialRequest {
+                action_name: "runbook:deploy_release".into(),
+                device_id: "prod-01".into(),
+                ttl_seconds: 60,
+                approval_id: req_app.approval_id.clone(),
+            }))
+            .await;
+        assert!(ok_res.is_ok(), "issuance after rollback must succeed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

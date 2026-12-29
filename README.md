@@ -90,13 +90,14 @@ Binaries produced:
 - `bin/farwarden-guardd` — Rust trusted core daemon
 
 ```bash
-# Run guardd (in one terminal)
+# Run guardd (in one terminal). The gateway UID and admin UID must differ;
+# --allow-same-admin-uid is a development/e2e-only switch.
 sudo -u farwarden-guardd ./bin/farwarden-guardd \
   --socket /run/farwarden/guardd.sock \
   --admin-socket /run/farwarden/guardd-admin.sock \
   --inventory config/guardd-inventory.example.yaml \
   --allowed-uid 1000 \
-  --admin-uid 1000 \
+  --admin-uid 1001 \
   --data-dir /var/lib/farwarden-guardd
 
 # Run gateway (in another terminal, dry-run by default)

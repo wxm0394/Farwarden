@@ -73,6 +73,19 @@ jobs:
       - name: Run smoke test
         run: bash test/e2e/smoke.sh
 
+  separate-users:
+    name: Multi-user separation test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.4"
+      - name: Run separate users test
+        # sudo resets PATH/HOME, which would hide cargo and go
+        run: sudo -E env "PATH=$PATH" bash test/e2e/separate_users.sh
+
   # Attack replay: build guardd, generate the Python gRPC stubs, then drive the
   # public gRPC surface the way an attacker would. The job fails if any vector
   # prints "STILL VULNERABLE" (the script also exits non-zero in that case).
@@ -152,47 +165,56 @@ jobs:
           RUNNER_UID="$(id -u)"
           RUNNER_GID="$(id -g)"
           SOCKDIR="$(mktemp -d)"
-          INVFILE="$(mktemp)"
-          chmod 0600 "$INVFILE"
-          cat > "$INVFILE" <<'EOF'
+          INVDIR="$(mktemp -d)"
+
+          # Generate inventory with umask 077, owned by runner, mode 0640
+          (
+            umask 077
+            cat > "$INVDIR/inventory.yaml" <<'EOF'
           devices:
-            - id: web-01
+            - id: prod-01
               tier: 0
             - id: dev-01
               tier: 1
           EOF
+            chmod 0640 "$INVDIR/inventory.yaml"
+          )
+          # guardd in the container runs as uid 1000 and requires the inventory to be owned by it
+          sudo chown 1000:1000 "$INVDIR/inventory.yaml"
+
+          # Docker container uses distinct UIDs: guardd (1000), admin (1001), gateway (1002).
+          # The image entrypoint starts guardd as user 1000 with supplemental group 1001.
+          ADMIN_SOCKDIR="$(mktemp -d)"
+          chmod 0777 "$SOCKDIR" "$ADMIN_SOCKDIR"
+
           docker run -d --rm \
             --name guardd-ci \
             --read-only \
-            --user "$RUNNER_UID:$RUNNER_GID" \
-            -e GUARDD_ALLOWED_UID="$RUNNER_UID" \
-            -e GUARDD_ADMIN_UID="$RUNNER_UID" \
-            -e GUARDD_INVENTORY=/tmp/guardd-inventory.yaml \
+            -e GUARDD_INVENTORY="/config/inventory.yaml" \
             --tmpfs /data:rw,noexec,nosuid,size=8m,mode=1777 \
             -v "$SOCKDIR:/run/farwarden" \
-            -v "$INVFILE:/tmp/guardd-inventory.yaml:ro" \
+            -v "$ADMIN_SOCKDIR:/run/farwarden-admin" \
+            -v "$INVDIR/inventory.yaml:/config/inventory.yaml:ro" \
             farwarden/guardd:ci
-          trap 'docker rm -f guardd-ci >/dev/null 2>&1 || true; rm -rf "$SOCKDIR" "$INVFILE"' EXIT
+          trap 'docker rm -f guardd-ci >/dev/null 2>&1 || true; rm -rf "$SOCKDIR" "$ADMIN_SOCKDIR" "$INVDIR"' EXIT
 
           # Wait for the Unix sockets to appear (visible on the host via the
           # bind mount).
           for i in $(seq 1 50); do
-            if [ -S "$SOCKDIR/guardd.sock" ] && [ -S "$SOCKDIR/guardd-admin.sock" ]; then
+            if [ -S "$SOCKDIR/guardd.sock" ] && [ -S "$ADMIN_SOCKDIR/guardd-admin.sock" ]; then
               break
             fi
             sleep 0.2
           done
-          if [ ! -S "$SOCKDIR/guardd.sock" ] || [ ! -S "$SOCKDIR/guardd-admin.sock" ]; then
+          if [ ! -S "$SOCKDIR/guardd.sock" ] || [ ! -S "$ADMIN_SOCKDIR/guardd-admin.sock" ]; then
             echo "FAIL: guardd sockets did not appear" >&2
             docker logs guardd-ci >&2 || true
             exit 1
           fi
           echo "    guardd sockets ready"
 
-          # Verify the audit chain via gateway socket. guardd runs as $RUNNER_UID and
-          # rejects any peer whose UID differs (SO_PEERCRED), so the CLI
-          # (also running as $RUNNER_UID) is accepted.
-          VERIFY=$(/tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
+          # Verify the audit chain via gateway socket executed as gateway UID (1002).
+          VERIFY=$(sudo setpriv --reuid=1002 --regid=1000 --clear-groups /tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
           echo "    $VERIFY"
           if ! echo "$VERIFY" | grep -q "valid=true"; then
             echo "FAIL: audit chain should verify" >&2
@@ -204,18 +226,18 @@ jobs:
           fi
           echo "    audit chain verified"
 
-          # Verify killswitch control via admin socket.
-          KS_SET=$(/tmp/farwarden --admin-socket "$SOCKDIR/guardd-admin.sock" killswitch set true "ci test")
+          # Verify killswitch control via admin socket executed as admin UID (1001).
+          KS_SET=$(sudo setpriv --reuid=1001 --regid=1001 --clear-groups /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set true "ci test")
           echo "    $KS_SET"
           if ! echo "$KS_SET" | grep -q "enabled=true"; then
             echo "FAIL: killswitch set failed" >&2
             exit 1
           fi
-          KS_GET=$(/tmp/farwarden --socket "$SOCKDIR/guardd.sock" killswitch get)
+          KS_GET=$(sudo setpriv --reuid=1002 --regid=1000 --clear-groups /tmp/farwarden --socket "$SOCKDIR/guardd.sock" killswitch get)
           echo "    $KS_GET"
           if ! echo "$KS_GET" | grep -q "enabled=true"; then
             echo "FAIL: killswitch get should reflect enabled=true" >&2
             exit 1
           fi
-          /tmp/farwarden --admin-socket "$SOCKDIR/guardd-admin.sock" killswitch set false "ci test reset" >/dev/null
+          sudo setpriv --reuid=1001 --regid=1001 --clear-groups /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set false "ci test reset" >/dev/null
           echo "    admin killswitch verified"

@@ -3,43 +3,50 @@
 version: "3.9"
 
 services:
-  # The Rust trusted core (guardd). Runs as a non-root user, listens on a
-  # Unix domain socket with mode 0600. Verifies peer UID via SO_PEERCRED.
+  # The Rust trusted core (guardd). Runs as a non-root user (1000:1000, supplemental group 1001),
+  # listens on Unix domain sockets for gateway (0660 farwarden-guardd:farwarden) and admin (0660 farwarden-guardd:farwarden-admin).
   guardd:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.guardd
     image: farwarden/guardd:dev
     user: "1000:1000"
+    group_add:
+      - "1001"
     volumes:
       - guardd-data:/data
       - guardd-socket:/run/farwarden
+      - guardd-admin-socket:/run/farwarden-admin
       - ./config:/config:ro
     environment:
       - RUST_LOG=info
       - GUARDD_SOCKET=/run/farwarden/guardd.sock
-      - GUARDD_ADMIN_SOCKET=/run/farwarden/guardd-admin.sock
+      - GUARDD_SOCKET_MODE=0660
+      - GUARDD_ADMIN_SOCKET=/run/farwarden-admin/guardd-admin.sock
+      - GUARDD_ADMIN_SOCKET_GROUP=farwarden-admin
       - GUARDD_DATA_DIR=/data
       - GUARDD_INVENTORY=/config/guardd-inventory.example.yaml
-      - GUARDD_ALLOWED_UID=1000
-      - GUARDD_ADMIN_UID=1000
+      # Gateway UID (1002) and Admin UID (1001)
+      - GUARDD_ALLOWED_UID=1002
+      - GUARDD_ADMIN_UID=1001
       - GUARDD_APPROVAL_TTL=1800
     tmpfs:
-      - /run/farwarden:uid=1000,gid=1000,mode=0700
+      - /run/farwarden:uid=1000,gid=1000,mode=0755
+      - /run/farwarden-admin:uid=1000,gid=1001,mode=0750
     healthcheck:
       test: ["CMD", "sh", "-c", "test -S /run/farwarden/guardd.sock"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  # The Go control plane (gateway). Runs the MCP server over stdio.
-  # Connects to guardd via the Unix domain socket.
+  # The Go control plane (gateway). Runs as UID 1002:1000 (group farwarden).
+  # Connects to guardd via the gateway Unix domain socket.
   gateway:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.gateway
     image: farwarden/gateway:dev
-    user: "1000:1000"
+    user: "1002:1000"
     volumes:
       - guardd-socket:/run/farwarden
       - ./config:/config:ro
@@ -59,3 +66,4 @@ services:
 volumes:
   guardd-data:
   guardd-socket:
+  guardd-admin-socket:

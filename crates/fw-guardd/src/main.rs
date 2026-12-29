@@ -53,10 +53,14 @@ struct Args {
     /// Unix domain socket path for the admin service (SetKillswitch only).
     #[arg(
         long,
-        default_value = "/run/farwarden/guardd-admin.sock",
+        default_value = "/run/farwarden-admin/guardd-admin.sock",
         env = "GUARDD_ADMIN_SOCKET"
     )]
     admin_socket: PathBuf,
+
+    /// Group name or GID for the admin socket file ownership (chgrp, mode 0660).
+    #[arg(long, env = "GUARDD_ADMIN_SOCKET_GROUP")]
+    admin_socket_group: Option<String>,
 
     /// Data directory for audit DB and killswitch state.
     #[arg(
@@ -70,13 +74,28 @@ struct Args {
     #[arg(long, env = "GUARDD_INVENTORY")]
     inventory: PathBuf,
 
-    /// UID of the gateway process (allowed to connect). Required.
-    #[arg(long, env = "GUARDD_ALLOWED_UID")]
-    allowed_uid: u32,
+    /// Username of the gateway process (allowed to connect).
+    #[arg(long, env = "GUARDD_ALLOWED_USER", conflicts_with = "allowed_uid")]
+    allowed_user: Option<String>,
 
-    /// UID of the admin process (allowed to connect to the admin socket). Required.
+    /// UID of the gateway process (allowed to connect).
+    #[arg(long, env = "GUARDD_ALLOWED_UID")]
+    allowed_uid: Option<u32>,
+
+    /// Username of the admin process (allowed to connect to the admin socket).
+    #[arg(long, env = "GUARDD_ADMIN_USER", conflicts_with = "admin_uid")]
+    admin_user: Option<String>,
+
+    /// UID of the admin process (allowed to connect to the admin socket).
     #[arg(long, env = "GUARDD_ADMIN_UID")]
-    admin_uid: u32,
+    admin_uid: Option<u32>,
+
+    /// Development and e2e only: allow the gateway (allowed) UID and the admin
+    /// UID to be the same. Without this flag guardd refuses to start when the
+    /// two UIDs are equal, because that would let the gateway connect to the
+    /// admin socket (SetKillswitch) too.
+    #[arg(long, env = "GUARDD_ALLOW_SAME_ADMIN_UID")]
+    allow_same_admin_uid: bool,
 
     /// Approval TTL in seconds.
     #[arg(long, default_value_t = 300, env = "GUARDD_APPROVAL_TTL")]
@@ -90,6 +109,52 @@ struct Args {
     /// Log level (trace, debug, info, warn, error).
     #[arg(long, default_value = "info", env = "RUST_LOG")]
     log_level: String,
+}
+
+/// Resolve a Linux username to its UID using `getpwnam` via `nix::unistd::User`.
+///
+/// Returns an error if the user does not exist or lookup fails.
+fn resolve_user_to_uid(name: &str) -> Result<u32, String> {
+    match nix::unistd::User::from_name(name) {
+        Ok(Some(user)) => Ok(user.uid.as_raw()),
+        Ok(None) | Err(nix::errno::Errno::ENOENT) => {
+            Err(format!("unknown user '{name}': user does not exist"))
+        }
+        Err(e) => Err(format!("failed to lookup user '{name}': {e}")),
+    }
+}
+
+/// Resolve target UID from user string or explicit numeric UID.
+fn resolve_target_uid(
+    user_arg: Option<&str>,
+    uid_arg: Option<u32>,
+    flag_name: &str,
+) -> Result<u32, String> {
+    if let Some(user) = user_arg {
+        resolve_user_to_uid(user)
+    } else if let Some(uid) = uid_arg {
+        Ok(uid)
+    } else {
+        Err(format!(
+            "either --{flag_name}-user or --{flag_name}-uid must be specified"
+        ))
+    }
+}
+
+/// Validate that the gateway (allowed) UID and the admin UID are distinct.
+///
+/// If they are equal, the gateway process could connect to the admin socket and
+/// flip the killswitch, so guardd refuses to start unless `allow_same` is set
+/// (development and e2e only).
+fn check_uid_separation(allowed_uid: u32, admin_uid: u32, allow_same: bool) -> Result<(), String> {
+    if allowed_uid == admin_uid && !allow_same {
+        return Err(format!(
+            "refusing to start: allowed UID {allowed_uid} equals admin UID {admin_uid}; \
+             the gateway would be able to reach the admin socket. \
+             Pass --allow-same-admin-uid only for development and e2e."
+        ));
+    }
+    Ok(())
 }
 
 /// Validate and parse the configured socket mode.
@@ -166,8 +231,24 @@ fn init_logging(level: &str) {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
-/// Bind a Unix socket, removing any stale socket file first, and set its mode.
-fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
+/// Resolve a group name or GID string to a `Gid`.
+fn resolve_group(group: &str) -> Result<nix::unistd::Gid, String> {
+    if let Ok(gid) = group.parse::<u32>() {
+        Ok(nix::unistd::Gid::from_raw(gid))
+    } else {
+        match nix::unistd::Group::from_name(group) {
+            Ok(Some(grp)) => Ok(grp.gid),
+            Ok(None) | Err(nix::errno::Errno::ENOENT) => {
+                Err(format!("unknown group '{group}': group does not exist"))
+            }
+            Err(e) => Err(format!("failed to lookup group '{group}': {e}")),
+        }
+    }
+}
+
+/// Bind a Unix socket with a strict umask to prevent any permissive permissions window,
+/// then optionally set explicit mode and group ownership (chgrp).
+fn bind_socket(path: &PathBuf, mode: u32, group: Option<&str>) -> Result<UnixListener, String> {
     if path.exists() {
         std::fs::remove_file(path)
             .map_err(|e| format!("failed to remove stale socket {}: {e}", path.display()))?;
@@ -180,8 +261,29 @@ fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
             )
         })?;
     }
-    let listener = UnixListener::bind(path)
-        .map_err(|e| format!("failed to bind Unix socket {}: {e}", path.display()))?;
+
+    // Set restrictive umask (0077 -> socket created as 0700 max) before bind to prevent
+    // any window where group/world could access the socket before chmod/chgrp.
+    let old_umask = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o077));
+    let bind_result = UnixListener::bind(path);
+    nix::sys::stat::umask(old_umask);
+
+    let listener =
+        bind_result.map_err(|e| format!("failed to bind Unix socket {}: {e}", path.display()))?;
+
+    // Perform chgrp if a group was specified.
+    if let Some(group_str) = group {
+        let gid = resolve_group(group_str)?;
+        nix::unistd::chown(path, None, Some(gid)).map_err(|e| {
+            format!(
+                "failed to chgrp socket {} to group '{group_str}' (GID {}): {e}",
+                path.display(),
+                gid.as_raw()
+            )
+        })?;
+    }
+
+    // Set explicit permissions (e.g. 0600 or 0660).
     let mut perms = std::fs::metadata(path)
         .map_err(|e| format!("failed to stat socket {}: {e}", path.display()))?
         .permissions();
@@ -192,7 +294,13 @@ fn bind_socket(path: &PathBuf, mode: u32) -> Result<UnixListener, String> {
             path.display()
         )
     })?;
-    info!("listening on {} (mode {:04o})", path.display(), mode);
+
+    info!(
+        "listening on {} (mode {:04o}{})",
+        path.display(),
+        mode,
+        group.map_or(String::new(), |g| format!(", group {g}"))
+    );
     Ok(listener)
 }
 
@@ -202,6 +310,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Initialize tracing.
     init_logging(&args.log_level);
+
+    let allowed_uid =
+        resolve_target_uid(args.allowed_user.as_deref(), args.allowed_uid, "allowed")?;
+    let admin_uid = resolve_target_uid(args.admin_user.as_deref(), args.admin_uid, "admin")?;
+
+    // Refuse to start when the gateway UID and the admin UID are the same:
+    // that would let the gateway process connect to the admin socket and flip
+    // the killswitch. Only --allow-same-admin-uid (development/e2e) permits it.
+    check_uid_separation(allowed_uid, admin_uid, args.allow_same_admin_uid)?;
 
     let socket_mode = parse_socket_mode(&args.socket_mode)?;
 
@@ -252,14 +369,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("killswitch store opened at {}", ks_path.display());
 
     // Build the gateway service.
-    let mut service = GuardService::new(
-        audit,
-        killswitch,
-        inventory,
-        args.allowed_uid,
-        args.approval_ttl,
-    )
-    .map_err(|e| format!("failed to create policy engine: {e}"))?;
+    let mut service =
+        GuardService::new(audit, killswitch, inventory, allowed_uid, args.approval_ttl)
+            .map_err(|e| format!("failed to create policy engine: {e}"))?;
 
     if let Some(key_path) = &args.approval_key_file {
         // Startup checks: regular file, owner == euid, mode & 0o077 == 0.
@@ -287,7 +399,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let admin_service = AdminService::new(service.audit_arc(), service.killswitch_arc());
 
     // Prepare the gateway socket.
-    let gateway_listener = bind_socket(&args.socket, socket_mode)?;
+    let gateway_listener = bind_socket(&args.socket, socket_mode, None)?;
     gateway_listener.set_nonblocking(true).map_err(|e| {
         format!(
             "failed to set socket {} non-blocking: {e}",
@@ -301,8 +413,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
 
-    // Prepare the admin socket (mode 0600, admin UID only).
-    let admin_listener = bind_socket(&args.admin_socket, 0o600)?;
+    // Prepare the admin socket:
+    // If --admin-socket-group is specified, mode is 0660 and socket is chgrp'd to that group;
+    // otherwise mode defaults to 0600 (owner only). Peer UID check always enforces admin_uid.
+    let (admin_mode, admin_grp) = if let Some(grp) = &args.admin_socket_group {
+        (0o660, Some(grp.as_str()))
+    } else {
+        (0o600, None)
+    };
+    let admin_listener = bind_socket(&args.admin_socket, admin_mode, admin_grp)?;
     admin_listener.set_nonblocking(true).map_err(|e| {
         format!(
             "failed to set socket {} non-blocking: {e}",
@@ -324,7 +443,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Run both servers concurrently. Each incoming stream verifies the peer
     // UID via SO_PEERCRED before yielding the connection.
     let gateway_task = {
-        let allowed_uid = args.allowed_uid;
         Server::builder()
             .add_service(gateway_svc)
             .serve_with_incoming(async_stream::stream! {
@@ -350,7 +468,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
     };
     let admin_task = {
-        let allowed_uid = args.admin_uid;
+        let allowed_uid = admin_uid;
         Server::builder()
             .add_service(admin_svc)
             .serve_with_incoming(async_stream::stream! {
@@ -527,7 +645,7 @@ mod tests {
             "1001",
         ])
         .unwrap();
-        assert_eq!(args.allowed_uid, 4242);
+        assert_eq!(args.allowed_uid, Some(4242));
     }
 
     #[test]
@@ -544,7 +662,61 @@ mod tests {
             "1000",
         ])
         .unwrap();
-        assert_eq!(args.admin_uid, 4243);
+        assert_eq!(args.admin_uid, Some(4243));
+    }
+
+    #[test]
+    fn env_vars_are_read_for_allowed_user() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_ALLOWED_USER");
+        g.set("farwarden-gateway");
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap();
+        assert_eq!(args.allowed_user.as_deref(), Some("farwarden-gateway"));
+    }
+
+    #[test]
+    fn env_vars_are_read_for_admin_user() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let g = EnvVarGuard::new("GUARDD_ADMIN_USER");
+        g.set("farwarden-admin");
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+        ])
+        .unwrap();
+        assert_eq!(args.admin_user.as_deref(), Some("farwarden-admin"));
+    }
+
+    #[test]
+    fn user_lookup_and_resolution() {
+        // Looking up root should succeed and return UID 0.
+        let root_uid = resolve_user_to_uid("root").unwrap();
+        assert_eq!(root_uid, 0);
+
+        // Non-existent user should fail lookup.
+        let err = resolve_user_to_uid("nonexistent_farwarden_user_xyz_9999").unwrap_err();
+        assert!(err.contains("unknown user"));
+
+        // Target resolution logic test
+        assert_eq!(
+            resolve_target_uid(Some("root"), None, "allowed").unwrap(),
+            0
+        );
+        assert_eq!(
+            resolve_target_uid(None, Some(1000), "allowed").unwrap(),
+            1000
+        );
+        assert!(resolve_target_uid(None, None, "allowed").is_err());
     }
 
     #[test]
@@ -578,6 +750,105 @@ mod tests {
         )
         .unwrap();
         assert_eq!(args.socket, PathBuf::from("/tmp/cli-test/guardd.sock"));
+    }
+
+    // --- UID separation check (gateway UID must differ from admin UID) ---
+
+    #[test]
+    fn same_allowed_and_admin_uid_is_rejected() {
+        let err = check_uid_separation(1000, 1000, false).unwrap_err();
+        assert!(
+            err.contains("refusing to start"),
+            "expected refusal, got: {err}"
+        );
+        assert!(
+            err.contains("1000"),
+            "expected the UID in the message, got: {err}"
+        );
+    }
+
+    #[test]
+    fn same_allowed_and_admin_uid_is_allowed_with_flag() {
+        check_uid_separation(1000, 1000, true).unwrap();
+    }
+
+    #[test]
+    fn distinct_uids_are_accepted_without_flag() {
+        check_uid_separation(1000, 1001, false).unwrap();
+        check_uid_separation(0, 1000, false).unwrap();
+    }
+
+    // --- clap conflicts_with: --allowed-user vs --allowed-uid, --admin-user vs --admin-uid ---
+
+    #[test]
+    fn allowed_user_and_allowed_uid_conflict() {
+        let err = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-user",
+            "farwarden-gateway",
+            "--allowed-uid",
+            "1000",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be used with"),
+            "expected a conflict error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn admin_user_and_admin_uid_conflict() {
+        let err = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+            "--admin-user",
+            "farwarden-admin",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be used with"),
+            "expected a conflict error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn user_and_uid_can_be_used_separately() {
+        // --allowed-user alone (admin-uid numeric) parses fine.
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-user",
+            "farwarden-gateway",
+            "--admin-uid",
+            "1001",
+        ])
+        .unwrap();
+        assert_eq!(args.allowed_user.as_deref(), Some("farwarden-gateway"));
+        assert_eq!(args.admin_uid, Some(1001));
+
+        // --admin-user alone (allowed-uid numeric) parses fine.
+        let args = Args::try_parse_from([
+            "farwarden-guardd",
+            "--inventory",
+            "/tmp/inv.yaml",
+            "--allowed-uid",
+            "1000",
+            "--admin-user",
+            "farwarden-admin",
+        ])
+        .unwrap();
+        assert_eq!(args.allowed_uid, Some(1000));
+        assert_eq!(args.admin_user.as_deref(), Some("farwarden-admin"));
     }
 
     #[test]

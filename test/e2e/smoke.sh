@@ -53,6 +53,8 @@ devices:
 EOF
 chmod 640 "$GUARDD_INVENTORY"
 
+# The smoke test runs guardd as the current user for both the gateway and admin
+# socket, so the development switch --allow-same-admin-uid is required.
 "$GUARDD" \
     --socket "$SOCKET" \
     --admin-socket "$ADMIN_SOCKET" \
@@ -60,6 +62,7 @@ chmod 640 "$GUARDD_INVENTORY"
     --inventory "$GUARDD_INVENTORY" \
     --allowed-uid "$(id -u)" \
     --admin-uid "$(id -u)" \
+    --allow-same-admin-uid \
     --approval-key-file "$APPROVAL_KEY" \
     --approval-ttl 1800 \
     --log-level info &

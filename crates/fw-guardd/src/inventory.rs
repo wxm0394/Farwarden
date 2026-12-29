@@ -272,4 +272,32 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn load_checks_owner_uid() {
+        let dir = std::env::temp_dir().join(format!("fw-inv-test-owner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_inventory(
+            &dir,
+            "inv_owner.yaml",
+            "devices:\n  - id: prod-01\n    tier: 0\n",
+            0o600,
+        );
+        let euid = nix::unistd::geteuid().as_raw();
+        if euid == 0 {
+            let other_uid = 1000;
+            std::os::unix::fs::chown(&path, Some(other_uid), None).expect("chown inventory file");
+            let err = Inventory::load(&path).unwrap_err();
+            match err {
+                InventoryError::InvalidOwner(_path, file_uid, expected_uid) => {
+                    assert_eq!(file_uid, other_uid);
+                    assert_eq!(expected_uid, 0);
+                }
+                other => panic!("expected InvalidOwner, got {other:?}"),
+            }
+        } else {
+            println!("skipping root chown test because current process UID ({euid}) is non-root");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
