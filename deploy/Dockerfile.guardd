@@ -68,6 +68,7 @@ USER farwarden-guardd
 
 # Default socket and data dir. Overridable via env.
 ENV GUARDD_SOCKET=/run/farwarden/guardd.sock
+ENV GUARDD_SOCKET_MODE=0660
 ENV GUARDD_ADMIN_SOCKET=/run/farwarden-admin/guardd-admin.sock
 ENV GUARDD_ADMIN_SOCKET_GROUP=farwarden-admin
 ENV GUARDD_DATA_DIR=/data

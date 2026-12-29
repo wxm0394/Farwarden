@@ -51,6 +51,7 @@ ADMIN_UID=$(id -u farwarden-admin)
 NOBODY_UID=$(id -u farwarden-nobody)
 
 ADMIN_GID=$(getent group farwarden-admin | cut -d: -f3)
+GATEWAY_GID=$(id -g farwarden-gateway)
 
 echo "    guardd UID:   $GUARDD_UID"
 echo "    gateway UID:  $GATEWAY_UID"
@@ -97,7 +98,8 @@ chmod 0640 "$GUARDD_INVENTORY"
 chmod 0755 "$TMPDIR"
 
 echo "==> Starting guardd as farwarden-guardd (UID $GUARDD_UID)"
-setpriv --reuid="$GUARDD_UID" --regid="$GUARDD_UID" --init-groups "$GUARDD" \
+setpriv --reuid="$GUARDD_UID" --regid="$GATEWAY_GID" --init-groups "$GUARDD" \
+    --socket-mode 0660 \
     --socket "$SOCKET" \
     --admin-socket "$ADMIN_SOCKET" \
     --admin-socket-group farwarden-admin \
@@ -144,7 +146,7 @@ EOF
 chmod 0644 "$CLI_INVENTORY"
 
 echo "==> Assertion 1: Gateway user (UID $GATEWAY_UID) can run Decide on gateway socket"
-GW_DECIDE=$(setpriv --reuid="$GATEWAY_UID" --regid="$GATEWAY_UID" --clear-groups "$CLI" --socket "$SOCKET" policy decide "runbook:disk_usage" prod-01)
+GW_DECIDE=$(setpriv --reuid="$GATEWAY_UID" --regid="$GATEWAY_GID" --clear-groups "$CLI" --socket "$SOCKET" policy decide "runbook:disk_usage" prod-01)
 echo "    $GW_DECIDE"
 if ! echo "$GW_DECIDE" | grep -q "VERDICT_ALLOW"; then
     echo "FAIL: gateway user could not run Decide" >&2
@@ -153,7 +155,7 @@ fi
 
 echo "==> Assertion 2: Gateway user (UID $GATEWAY_UID) CANNOT access/use admin socket"
 set +e
-GW_ADMIN=$(setpriv --reuid="$GATEWAY_UID" --regid="$GATEWAY_UID" --clear-groups "$CLI" --socket "$SOCKET" --admin-socket "$ADMIN_SOCKET" killswitch set true "test" 2>&1)
+GW_ADMIN=$(setpriv --reuid="$GATEWAY_UID" --regid="$GATEWAY_GID" --clear-groups "$CLI" --socket "$SOCKET" --admin-socket "$ADMIN_SOCKET" killswitch set true "test" 2>&1)
 GW_ADMIN_EXIT=$?
 set -e
 echo "    Result (exit $GW_ADMIN_EXIT): $GW_ADMIN"

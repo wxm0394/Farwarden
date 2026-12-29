@@ -35,6 +35,9 @@ MemoryDenyWriteExecute=true
 # /run/farwarden-admin (owner: farwarden-guardd:farwarden-admin).
 RuntimeDirectory=farwarden farwarden-admin
 RuntimeDirectoryMode=0750
+# RuntimeDirectory= gives both directories Group=farwarden; the admin directory must
+# belong to the admin group or farwarden-admin cannot traverse it ("+" runs as root).
+ExecStartPre=+/usr/bin/chgrp farwarden-admin /run/farwarden-admin
 # Data directory for the audit DB and killswitch state (owner-only 0700).
 StateDirectory=farwarden-guardd
 StateDirectoryMode=0700

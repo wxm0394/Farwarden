@@ -83,7 +83,8 @@ jobs:
         with:
           go-version: "1.26.4"
       - name: Run separate users test
-        run: sudo bash test/e2e/separate_users.sh
+        # sudo resets PATH/HOME, which would hide cargo and go
+        run: sudo -E env "PATH=$PATH" bash test/e2e/separate_users.sh
 
   # Attack replay: build guardd, generate the Python gRPC stubs, then drive the
   # public gRPC surface the way an attacker would. The job fails if any vector
@@ -178,6 +179,8 @@ jobs:
           EOF
             chmod 0640 "$INVDIR/inventory.yaml"
           )
+          # guardd in the container runs as uid 1000 and requires the inventory to be owned by it
+          sudo chown 1000:1000 "$INVDIR/inventory.yaml"
 
           # Docker container uses distinct UIDs: guardd (1000), admin (1001), gateway (1002).
           # The image entrypoint starts guardd as user 1000 with supplemental group 1001.
@@ -211,7 +214,7 @@ jobs:
           echo "    guardd sockets ready"
 
           # Verify the audit chain via gateway socket executed as gateway UID (1002).
-          VERIFY=$(sudo -u "#1002" /tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
+          VERIFY=$(sudo setpriv --reuid=1002 --regid=1000 --clear-groups /tmp/farwarden --socket "$SOCKDIR/guardd.sock" audit verify)
           echo "    $VERIFY"
           if ! echo "$VERIFY" | grep -q "valid=true"; then
             echo "FAIL: audit chain should verify" >&2
@@ -224,17 +227,17 @@ jobs:
           echo "    audit chain verified"
 
           # Verify killswitch control via admin socket executed as admin UID (1001).
-          KS_SET=$(sudo -u "#1001" /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set true "ci test")
+          KS_SET=$(sudo setpriv --reuid=1001 --regid=1001 --clear-groups /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set true "ci test")
           echo "    $KS_SET"
           if ! echo "$KS_SET" | grep -q "enabled=true"; then
             echo "FAIL: killswitch set failed" >&2
             exit 1
           fi
-          KS_GET=$(sudo -u "#1002" /tmp/farwarden --socket "$SOCKDIR/guardd.sock" killswitch get)
+          KS_GET=$(sudo setpriv --reuid=1002 --regid=1000 --clear-groups /tmp/farwarden --socket "$SOCKDIR/guardd.sock" killswitch get)
           echo "    $KS_GET"
           if ! echo "$KS_GET" | grep -q "enabled=true"; then
             echo "FAIL: killswitch get should reflect enabled=true" >&2
             exit 1
           fi
-          sudo -u "#1001" /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set false "ci test reset" >/dev/null
+          sudo setpriv --reuid=1001 --regid=1001 --clear-groups /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set false "ci test reset" >/dev/null
           echo "    admin killswitch verified"

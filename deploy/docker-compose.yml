@@ -21,6 +21,7 @@ services:
     environment:
       - RUST_LOG=info
       - GUARDD_SOCKET=/run/farwarden/guardd.sock
+      - GUARDD_SOCKET_MODE=0660
       - GUARDD_ADMIN_SOCKET=/run/farwarden-admin/guardd-admin.sock
       - GUARDD_ADMIN_SOCKET_GROUP=farwarden-admin
       - GUARDD_DATA_DIR=/data
