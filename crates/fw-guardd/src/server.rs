@@ -587,6 +587,38 @@ impl guard::guard_service_server::GuardService for GuardService {
             ));
         }
 
+        // Only fixed read-only operations can become SSH commands. No caller input
+        // is interpolated into the command. Rejected SSH requests cannot consume approvals.
+        let (force_command, signed_ssh_cert) = if req.ssh_public_key.is_empty() {
+            (String::new(), Vec::new())
+        } else {
+            let command = match req.action_name.as_str() {
+                "runbook:disk_usage" => "/usr/local/bin/fw-wrapper disk_usage /var",
+                "runbook:service_status" => "/usr/local/bin/fw-wrapper service_status nginx",
+                "runbook:tail_logs" => {
+                    "/usr/local/bin/fw-wrapper tail_logs /var/log/nginx/access.log 50"
+                }
+                _ => {
+                    return Err(Status::permission_denied(
+                        "action has no read-only SSH operation",
+                    ))
+                }
+            };
+            let ca = self
+                .ssh_ca
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("SSH CA is not configured on guardd"))?;
+            let cert = ca
+                .issue_certificate(
+                    &req.ssh_public_key,
+                    &req.device_id,
+                    command,
+                    req.ttl_seconds,
+                )
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            (command.to_string(), cert)
+        };
+
         let mut consumed_approval_id = None;
         if !req.approval_id.is_empty() {
             let now = now_secs();
@@ -626,29 +658,6 @@ impl guard::guard_service_server::GuardService for GuardService {
                 .consume(&req.approval_id)
                 .map_err(|e| Status::permission_denied(e.to_string()))?;
             consumed_approval_id = Some(req.approval_id.clone());
-        }
-
-        let force_command = match req.action_name.as_str() {
-            "runbook:disk_usage" => "/usr/local/bin/fw-wrapper disk_usage".to_string(),
-            "runbook:service_status" => "/usr/local/bin/fw-wrapper service_status".to_string(),
-            "runbook:tail_logs" => "/usr/local/bin/fw-wrapper tail_logs".to_string(),
-            _ => format!("/usr/local/bin/fw-wrapper {}", req.action_name),
-        };
-
-        let mut signed_ssh_cert = Vec::new();
-        if !req.ssh_public_key.is_empty() {
-            let ca = self
-                .ssh_ca
-                .as_ref()
-                .ok_or_else(|| Status::failed_precondition("SSH CA is not configured on guardd"))?;
-            signed_ssh_cert = ca
-                .issue_certificate(
-                    &req.ssh_public_key,
-                    &req.device_id,
-                    &force_command,
-                    req.ttl_seconds,
-                )
-                .map_err(|e| Status::invalid_argument(e.to_string()))?;
         }
 
         let scopes = vec![format!("action:{}", req.action_name)];

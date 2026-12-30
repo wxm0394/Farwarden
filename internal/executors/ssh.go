@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -88,7 +90,6 @@ func (r *SSHRunner) ExecuteSSH(
 	ctx context.Context,
 	requester CredentialRequester,
 	actionName, deviceID, address string,
-	params map[string]string,
 ) (*Result, error) {
 	if r.opts.HostKeyCallback == nil {
 		return nil, errors.New("ssh: host key callback is required (fail-closed)")
@@ -96,6 +97,9 @@ func (r *SSHRunner) ExecuteSSH(
 	if requester == nil {
 		return nil, errors.New("ssh: nil credential requester")
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, r.opts.Timeout)
+	defer cancel()
 
 	// 1. Generate ephemeral ed25519 keypair.
 	_, privKey, err := ed25519.GenerateKey(rand.Reader)
@@ -113,7 +117,7 @@ func (r *SSHRunner) ExecuteSSH(
 	if err != nil {
 		return nil, fmt.Errorf("ssh: issue credential: %w", err)
 	}
-	if len(cred.SignedCert) == 0 {
+	if cred == nil || len(cred.SignedCert) == 0 {
 		return nil, errors.New("ssh: guardd returned no signed certificate")
 	}
 
@@ -128,27 +132,48 @@ func (r *SSHRunner) ExecuteSSH(
 	if err != nil {
 		return nil, fmt.Errorf("ssh: parse signed certificate: %w", err)
 	}
-	// Wrap the private-key signer so that the certificate (not the raw
-	// public key) is presented to the server. The server verifies the
-	// certificate against TrustedUserCAKeys; the embedded public key
-	// must match the private key we sign with.
-	certSigner := &certSigner{Signer: signer, cert: cert}
+	userCert, ok := cert.(*ssh.Certificate)
+	if !ok || userCert.CertType != ssh.UserCert {
+		return nil, errors.New("ssh: guardd did not return a user certificate")
+	}
+	command := userCert.CriticalOptions["force-command"]
+	if command == "" || command != cred.ForceCommand || len(userCert.Extensions) != 0 ||
+		len(userCert.ValidPrincipals) != 1 || userCert.ValidPrincipals[0] != deviceID ||
+		userCert.ValidBefore <= userCert.ValidAfter || userCert.ValidBefore-userCert.ValidAfter > 300 {
+		return nil, errors.New("ssh: certificate does not match the requested restrictions")
+	}
+	certSigner, err := ssh.NewCertSigner(userCert, signer)
+	if err != nil {
+		return nil, fmt.Errorf("ssh: bind certificate to ephemeral key: %w", err)
+	}
 	config := &ssh.ClientConfig{
 		User: "fw-readonly",
 		Auth: []ssh.AuthMethod{
 			ssh.PublicKeys(certSigner),
 		},
 		HostKeyCallback: r.opts.HostKeyCallback,
-		Timeout:         r.opts.Timeout,
 	}
 
 	// 4. Connect and run the force-command. The force-command is set by
 	//    guardd; the gateway never constructs it. The wrapper script on
 	//    the target re-validates parameters.
-	conn, err := ssh.Dial("tcp", address, config)
+	var dialer net.Dialer
+	raw, err := dialer.DialContext(ctx, "tcp", address)
 	if err != nil {
 		return nil, fmt.Errorf("ssh: dial %s: %w", address, err)
 	}
+	defer func() { _ = raw.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	if err := raw.SetDeadline(deadline); err != nil {
+		return nil, fmt.Errorf("ssh: set connection deadline: %w", err)
+	}
+	transport, channels, requests, err := ssh.NewClientConn(raw, address, config)
+	if err != nil {
+		return nil, fmt.Errorf("ssh: handshake with %s: %w", address, err)
+	}
+	conn := ssh.NewClient(transport, channels, requests)
 	defer func() { _ = conn.Close() }()
 
 	session, err := conn.NewSession()
@@ -202,32 +227,25 @@ func (r *SSHRunner) ExecuteSSH(
 	}, nil
 }
 
-// cappedWriter writes to an underlying writer but stops after limit bytes,
-// appending a truncation notice. This prevents a runaway command from
-// exhausting gateway memory.
+// cappedWriter drains both streams while retaining at most limit bytes.
 type cappedWriter struct {
+	mu    sync.Mutex
 	w     io.Writer
 	limit int
 	n     int
 }
 
 func (c *cappedWriter) Write(p []byte) (int, error) {
-	if c.n >= c.limit {
-		return len(p), nil
-	}
-	remaining := c.limit - c.n
-	if len(p) > remaining {
-		n, err := c.w.Write(p[:remaining])
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if keep := min(len(p), c.limit-c.n); keep > 0 {
+		n, err := c.w.Write(p[:keep])
 		c.n += n
 		if err != nil {
 			return n, err
 		}
-		_, _ = c.w.Write([]byte("\n[output truncated at capacity]"))
-		return len(p), nil
 	}
-	n, err := c.w.Write(p)
-	c.n += n
-	return n, err
+	return len(p), nil
 }
 
 // truncate returns s truncated to maxRunes for use in Summary fields.
@@ -242,14 +260,15 @@ func truncate(s string, maxRunes int) string {
 // string (e.g. "ssh-ed25519 AAAA... comment") into an ssh.PublicKey for
 // host key verification. Returns an error for malformed input.
 func ParseAuthorizedKey(keyStr string) (ssh.PublicKey, error) {
-	fields := strings.Fields(keyStr)
-	if len(fields) < 2 {
-		return nil, fmt.Errorf("ssh: invalid authorized key %q", keyStr)
-	}
-	pub, err := ssh.ParsePublicKey([]byte(keyStr))
+	pub, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(keyStr))
 	if err != nil {
 		return nil, fmt.Errorf("ssh: parse authorized key: %w", err)
 	}
+	if len(options) != 0 || len(strings.TrimSpace(string(rest))) != 0 ||
+		!strings.HasPrefix(strings.TrimSpace(keyStr), pub.Type()+" ") {
+		return nil, errors.New("ssh: expected one plain OpenSSH public key")
+	}
+
 	return pub, nil
 }
 
@@ -261,23 +280,4 @@ func PEMBlockForCert(cert *ssh.Certificate) (string, error) {
 	}
 	block := &pem.Block{Type: "CERTIFICATE", Bytes: cert.Marshal()}
 	return string(pem.EncodeToMemory(block)), nil
-}
-
-// certSigner wraps an ssh.Signer so that the certificate (not the raw
-// public key) is presented to the SSH server. The server verifies the
-// certificate against TrustedUserCAKeys; the embedded public key must
-// match the private key we sign with.
-type certSigner struct {
-	Signer ssh.Signer
-	cert   ssh.PublicKey
-}
-
-// PublicKey returns the certificate as the public key.
-func (s *certSigner) PublicKey() ssh.PublicKey {
-	return s.cert
-}
-
-// Sign signs data with the underlying private key.
-func (s *certSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
-	return s.Signer.Sign(rand, data)
 }

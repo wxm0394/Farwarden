@@ -197,55 +197,19 @@ See `CONTRIBUTING.md`.
 
 ## SSH Read-Only Execution (M1)
 
-The first real execution path: `farwarden runbook run <device> disk_usage|service_status|tail_logs` produces real output from the target machine over SSH.
+The CLI and MCP gateway use SSH for these fixed runbooks when the selected device has a pinned host key:
 
-### How It Works
+- `disk_usage`: filesystem usage for `/var`.
+- `service_status`: systemd load, active, and sub-state for `nginx.service`.
+- `tail_logs`: the last 50 lines of `/var/log/nginx/access.log`.
 
-1. **Ephemeral keypair**: The gateway generates a fresh ed25519 keypair per execution. Only the public key is sent to guardd.
-2. **SSH certificate**: guardd signs a short-lived (<=5 min) user certificate with a `force-command` critical option and a principal bound to the `device_id`. The gateway never constructs or modifies the force-command.
-3. **Host key verification**: The gateway verifies the target's SSH host key against the inventory entry. `InsecureIgnoreHostKey` is never used.
-4. **Execution**: The gateway connects via SSH, presents the certificate, and runs the force-command. The wrapper script on the target re-validates parameters against a whitelist.
-5. **Output capping**: Output is capped at 64 KiB and execution is bounded by a 30s timeout.
+Without a pinned host key, execution remains dry-run. Other runbooks remain dry-run even on keyed devices. An SSH error or nonzero remote exit fails the run; it never falls back to dry-run. The killswitch continues to allow read-only operations per the [policy specification](docs/policy-spec.md).
 
-### What Is Real vs Dry-Run
+### Guardd and target setup
 
-| Action | Mode | Notes |
-|--------|------|-------|
-| `disk_usage` | **SSH** (real) | Executes `df -h` on the target via SSH |
-| `service_status` | **SSH** (real) | Executes `systemctl status` on the target via SSH |
-| `tail_logs` | **SSH** (real) | Executes `journalctl` on the target via SSH |
-| `restart_service` | Dry-run | Not yet implemented |
-| `deploy_release` | Dry-run | Not yet implemented |
-| `rollback` | Dry-run | Not yet implemented |
+1. Generate an Ed25519 CA with OpenSSH. Set the private key to mode `0600`, make it owned by guardd's effective user, and pass its path to guardd using `--ssh-ca-key-file`. Copy only the CA public key to the target.
+2. On the target, run [`scripts/install-farwarden-ssh.sh`](scripts/install-farwarden-ssh.sh) as root with the device ID and CA public-key path as arguments. It creates an unprivileged `fw-readonly` account, installs the restricted shell, and scopes SSH trust and the authorized principal to that account. Review the effective sshd settings before reloading the service. No sudo privileges or broad log-reading groups are required.
+3. Grant `fw-readonly` read access to the allowlisted nginx access log and traversal on its parent directories if needed. Ensure your log rotation preserves or restores that access. Keep the log and its parent directories non-writable to the account. Without read access the runbook fails.
+4. Register the same device ID in both inventories. The CLI and gateway inventory takes `name`, `tier` (e.g. `tier1`), SSH `address` (host and port), and `ssh_host_key`. Obtain the public host key from a trusted source and use OpenSSH public-key format (`ssh-ed25519 BASE64`), without a known-hosts hostname prefix. Guardd uses a separate [inventory](config/guardd-inventory.example.yaml) with only `id` and numeric `tier` per device.
 
-### Target Machine Setup
-
-Run `scripts/install-farwarden-ssh.sh` on each target machine to:
-- Create the `fw-readonly` unprivileged user
-- Configure `sshd` with `TrustedUserCAKeys` and `AuthorizedPrincipalsFile`
-- Install the `/usr/local/bin/fw-wrapper` parameter-validation script
-- Set up log rotation and sudoers entries
-
-### Inventory Configuration
-
-Add `ssh_host_key` to the device entry in the gateway inventory:
-
-```yaml
-devices:
-  - id: web-01
-    name: Web Server
-    tier: tier0
-    address: 192.0.2.10:22
-    ssh_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..."
-```
-
-### Guardd SSH CA
-
-guardd requires an ed25519 SSH CA private key (mode 0600):
-
-```bash
-ssh-keygen -t ed25519 -f /etc/farwarden/ssh-ca -N ""
-chmod 0600 /etc/farwarden/ssh-ca
-```
-
-Pass `--ssh-ca-key-file /etc/farwarden/ssh-ca` to guardd at startup.
+For each execution, the client generates a fresh Ed25519 keypair and sends only the public key to guardd. The [v2 credential RPC](proto/farwarden/guard/v2/guard.proto:175) carries that public key and returns the signed certificate and guardd-selected force command. It does not accept command text. Guardd authorizes the canonical runbook action and issues a user certificate bound to the device ID, valid for at most five minutes, with no extensions. The target shell independently checks the exact operation and arguments. SSH execution, including credential acquisition, is limited to 30 seconds and combined stdout/stderr is capped at 64 KiB.

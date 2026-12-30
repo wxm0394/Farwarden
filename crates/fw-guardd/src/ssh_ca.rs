@@ -18,7 +18,7 @@ pub enum SshCaError {
     InvalidRequest(String),
 }
 
-/// Validates that the CA key file is a regular file owned by EUID with permissions 0600 or stricter.
+/// Validates that the CA key file is a regular file owned by EUID with permissions 0600.
 pub fn validate_ca_key_file(path: &Path) -> Result<(), SshCaError> {
     let meta = std::fs::metadata(path).map_err(|e| {
         SshCaError::Validation(format!(
@@ -41,9 +41,9 @@ pub fn validate_ca_key_file(path: &Path) -> Result<(), SshCaError> {
         )));
     }
     let mode = meta.mode() & 0o7777;
-    if mode & 0o077 != 0 {
+    if mode != 0o600 {
         return Err(SshCaError::Validation(format!(
-            "SSH CA key file {} mode {mode:04o} grants group/other permissions (must be 0600 or stricter)",
+            "SSH CA key file {} mode {mode:04o} must be 0600",
             path.display()
         )));
     }
@@ -101,13 +101,19 @@ impl SshCa {
                 SshCaError::InvalidRequest(format!("invalid ephemeral public key: {e}"))
             })?;
 
+        if user_pubkey.algorithm() != Algorithm::Ed25519 || ttl_seconds == 0 {
+            return Err(SshCaError::InvalidRequest(
+                "expected an Ed25519 public key and positive TTL".into(),
+            ));
+        }
+
         let ttl = std::cmp::min(ttl_seconds, 300) as u64;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| SshCaError::InvalidRequest(e.to_string()))?
             .as_secs();
 
-        let valid_after = now.saturating_sub(10); // 10s clock skew tolerance
+        let valid_after = now;
         let valid_before = now + ttl;
 
         let mut builder = Builder::new_with_random_nonce(
