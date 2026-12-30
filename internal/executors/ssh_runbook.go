@@ -3,11 +3,12 @@ package executors
 import (
 	"context"
 	"fmt"
+	"maps"
+
 	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
 	"github.com/wxm0394/Farwarden/internal/inventory"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
 	"golang.org/x/crypto/ssh"
-	"maps"
 )
 
 // SSHGuard is the guardd credential RPC used by both entry points.

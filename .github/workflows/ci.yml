@@ -260,4 +260,4 @@ jobs:
           sudo apt-get install -y openssh-server nginx acl
           sudo systemctl start nginx
       - name: Run real SSH test
-        run: sudo -E env "PATH=$PATH" bash test/e2e/real-ssh.sh
+        run: sudo env "PATH=$PATH" CI=true bash test/e2e/real-ssh.sh
