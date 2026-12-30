@@ -1048,7 +1048,10 @@ type IssueCredentialRequest struct {
 	// TTL in seconds. guardd caps this to a configured maximum.
 	TtlSeconds uint32 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
 	// The approval_id that authorized this issuance (if approval was required).
-	ApprovalId    string `protobuf:"bytes,4,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
+	ApprovalId string `protobuf:"bytes,4,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
+	// The gateway's ephemeral SSH public key (ed25519) to be signed into a
+	// short-lived user certificate. Only present for SSH-based execution.
+	SshPublicKey  []byte `protobuf:"bytes,5,opt,name=ssh_public_key,json=sshPublicKey,proto3" json:"ssh_public_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1111,6 +1114,13 @@ func (x *IssueCredentialRequest) GetApprovalId() string {
 	return ""
 }
 
+func (x *IssueCredentialRequest) GetSshPublicKey() []byte {
+	if x != nil {
+		return x.SshPublicKey
+	}
+	return nil
+}
+
 type IssueCredentialResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Opaque credential handle. The concrete format is TODO(0002).
@@ -1118,7 +1128,13 @@ type IssueCredentialResponse struct {
 	// Expiry as Unix timestamp (seconds).
 	ExpiresAt int64 `protobuf:"varint,2,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
 	// Scopes the credential is valid for.
-	Scopes        []string `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	Scopes []string `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`
+	// OpenSSH user certificate (binary format) signed by the SSH CA.
+	// Only present when ssh_public_key was provided in the request.
+	SignedSshCert []byte `protobuf:"bytes,4,opt,name=signed_ssh_cert,json=signedSshCert,proto3" json:"signed_ssh_cert,omitempty"`
+	// The force-command that the certificate restricts execution to.
+	// Only present when ssh_public_key was provided in the request.
+	ForceCommand  string `protobuf:"bytes,5,opt,name=force_command,json=forceCommand,proto3" json:"force_command,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1172,6 +1188,20 @@ func (x *IssueCredentialResponse) GetScopes() []string {
 		return x.Scopes
 	}
 	return nil
+}
+
+func (x *IssueCredentialResponse) GetSignedSshCert() []byte {
+	if x != nil {
+		return x.SignedSshCert
+	}
+	return nil
+}
+
+func (x *IssueCredentialResponse) GetForceCommand() string {
+	if x != nil {
+		return x.ForceCommand
+	}
+	return ""
 }
 
 // Read the current killswitch state.
@@ -1426,7 +1456,7 @@ const file_farwarden_guard_v2_guard_proto_rawDesc = "" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12!\n" +
 	"\frecord_count\x18\x02 \x01(\x04R\vrecordCount\x12,\n" +
 	"\x12first_broken_index\x18\x03 \x01(\x04R\x10firstBrokenIndex\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\x98\x01\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xbe\x01\n" +
 	"\x16IssueCredentialRequest\x12\x1f\n" +
 	"\vaction_name\x18\x01 \x01(\tR\n" +
 	"actionName\x12\x1b\n" +
@@ -1434,12 +1464,15 @@ const file_farwarden_guard_v2_guard_proto_rawDesc = "" +
 	"\vttl_seconds\x18\x03 \x01(\rR\n" +
 	"ttlSeconds\x12\x1f\n" +
 	"\vapproval_id\x18\x04 \x01(\tR\n" +
-	"approvalId\"u\n" +
+	"approvalId\x12$\n" +
+	"\x0essh_public_key\x18\x05 \x01(\fR\fsshPublicKey\"\xc2\x01\n" +
 	"\x17IssueCredentialResponse\x12#\n" +
 	"\rcredential_id\x18\x01 \x01(\tR\fcredentialId\x12\x1d\n" +
 	"\n" +
 	"expires_at\x18\x02 \x01(\x03R\texpiresAt\x12\x16\n" +
-	"\x06scopes\x18\x03 \x03(\tR\x06scopes\"\x16\n" +
+	"\x06scopes\x18\x03 \x03(\tR\x06scopes\x12&\n" +
+	"\x0fsigned_ssh_cert\x18\x04 \x01(\fR\rsignedSshCert\x12#\n" +
+	"\rforce_command\x18\x05 \x01(\tR\fforceCommand\"\x16\n" +
 	"\x14GetKillswitchRequest\"P\n" +
 	"\x15GetKillswitchResponse\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1d\n" +

@@ -27,6 +27,9 @@ func (failingGuard) ReportExecution(context.Context, *guardv2.ReportExecutionReq
 func (failingGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
 	return nil, errors.New("guardd unreachable")
 }
+func (failingGuard) IssueCredential(context.Context, *guardv2.IssueCredentialRequest) (*guardv2.IssueCredentialResponse, error) {
+	return nil, errors.New("guardd unreachable")
+}
 
 // allowGuard is a GuardClient that always allows read-only actions.
 type allowGuard struct{}
@@ -44,6 +47,9 @@ func (allowGuard) ReportExecution(context.Context, *guardv2.ReportExecutionReque
 }
 func (allowGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
 	return &guardv2.GetKillswitchResponse{Enabled: false}, nil
+}
+func (allowGuard) IssueCredential(context.Context, *guardv2.IssueCredentialRequest) (*guardv2.IssueCredentialResponse, error) {
+	return nil, errors.New("not implemented")
 }
 
 // denyGuard is a GuardClient that always denies.
@@ -63,6 +69,9 @@ func (denyGuard) ReportExecution(context.Context, *guardv2.ReportExecutionReques
 func (denyGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
 	return &guardv2.GetKillswitchResponse{Enabled: false}, nil
 }
+func (denyGuard) IssueCredential(context.Context, *guardv2.IssueCredentialRequest) (*guardv2.IssueCredentialResponse, error) {
+	return nil, errors.New("not implemented")
+}
 
 // needsApprovalGuard is a GuardClient that always returns NEEDS_APPROVAL.
 type needsApprovalGuard struct{}
@@ -80,6 +89,9 @@ func (needsApprovalGuard) ReportExecution(context.Context, *guardv2.ReportExecut
 }
 func (needsApprovalGuard) GetKillswitch(context.Context, *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error) {
 	return &guardv2.GetKillswitchResponse{Enabled: false}, nil
+}
+func (needsApprovalGuard) IssueCredential(context.Context, *guardv2.IssueCredentialRequest) (*guardv2.IssueCredentialResponse, error) {
+	return nil, errors.New("not implemented")
 }
 
 func testInventory() *inventory.Inventory {

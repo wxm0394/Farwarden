@@ -31,9 +31,10 @@ type Gateway struct {
 	guard    GuardClient
 	inv      *inventory.Inventory
 	runbooks []*runbooks.Runbook
-	exec     *executors.Registry
-	approval *approval.Manager
-	logger   *slog.Logger
+	exec       *executors.Registry
+	approval   *approval.Manager
+	sshRunner *executors.SSHRunner
+	logger    *slog.Logger
 }
 
 // GuardClient is the subset of guardclient.Client used by the gateway.
@@ -41,6 +42,7 @@ type GuardClient interface {
 	Decide(ctx context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error)
 	ReportExecution(ctx context.Context, req *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error)
 	GetKillswitch(ctx context.Context, req *guardv2.GetKillswitchRequest) (*guardv2.GetKillswitchResponse, error)
+	IssueCredential(ctx context.Context, req *guardv2.IssueCredentialRequest) (*guardv2.IssueCredentialResponse, error)
 }
 
 // Options configures the gateway.
@@ -49,6 +51,7 @@ type Options struct {
 	Runbooks  []*runbooks.Runbook
 	Executors *executors.Registry
 	Approval  *approval.Manager
+	SSHRunner *executors.SSHRunner
 	Logger    *slog.Logger
 }
 
@@ -74,7 +77,8 @@ func New(guard GuardClient, opts Options) (*Gateway, error) {
 		runbooks: opts.Runbooks,
 		exec:     opts.Executors,
 		approval: opts.Approval,
-		logger:   opts.Logger,
+		sshRunner: opts.SSHRunner,
+		logger:    opts.Logger,
 	}
 
 	g.registerTools()

@@ -23,6 +23,7 @@ use fw_guardd::{
     inventory::Inventory,
     peer::verify_peer_uid,
     server::{AdminService, GuardService},
+    ssh_ca::SshCa,
     AuditStore, KillswitchStore,
 };
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -105,6 +106,10 @@ struct Args {
     /// When omitted, all approval attempts fail closed.
     #[arg(long, env = "GUARDD_APPROVAL_KEY_FILE")]
     approval_key_file: Option<PathBuf>,
+
+    /// Path to the ed25519 SSH CA private key file (0600 permissions checked on startup).
+    #[arg(long, env = "GUARDD_SSH_CA_KEY_FILE")]
+    ssh_ca_key_file: Option<PathBuf>,
 
     /// Log level (trace, debug, info, warn, error).
     #[arg(long, default_value = "info", env = "RUST_LOG")]
@@ -395,6 +400,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         warn!("no --approval-key-file configured; approval requests will fail closed");
     }
 
+    if let Some(ca_key_path) = &args.ssh_ca_key_file {
+        let ca = SshCa::load_from_file(ca_key_path).map_err(|e| {
+            format!("failed to load SSH CA key from {}: {e}", ca_key_path.display())
+        })?;
+        service = service.with_ssh_ca(ca);
+        info!("loaded SSH CA key from {}", ca_key_path.display());
+    } else {
+        warn!("no --ssh-ca-key-file configured; SSH certificate issuance will be unavailable");
+    }
+
     // Build the admin service sharing the audit store and killswitch.
     let admin_service = AdminService::new(service.audit_arc(), service.killswitch_arc());
 
@@ -522,7 +537,7 @@ mod tests {
     impl EnvVarGuard {
         fn new(key: &'static str) -> Self {
             let original = std::env::var(key).ok();
-            std::env::set_var(key, "");
+            std::env::remove_var(key);
             Self { key, original }
         }
 
@@ -822,6 +837,7 @@ mod tests {
 
     #[test]
     fn user_and_uid_can_be_used_separately() {
+        let _guard = TEST_ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         // --allowed-user alone (admin-uid numeric) parses fine.
         let args = Args::try_parse_from([
             "farwarden-guardd",

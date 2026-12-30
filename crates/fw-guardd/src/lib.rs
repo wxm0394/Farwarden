@@ -38,6 +38,7 @@ pub mod inventory;
 pub mod killswitch;
 pub mod peer;
 pub mod server;
+pub mod ssh_ca;
 
 pub mod guard {
     tonic::include_proto!("farwarden.guard.v2");

@@ -241,3 +241,18 @@ jobs:
           fi
           sudo setpriv --reuid=1001 --regid=1001 --clear-groups /tmp/farwarden --admin-socket "$ADMIN_SOCKDIR/guardd-admin.sock" killswitch set false "ci test reset" >/dev/null
           echo "    admin killswitch verified"
+
+  # Real SSH end-to-end test: starts a real sshd on the runner, generates an
+  # SSH CA, configures guardd with the CA, and runs positive and negative
+  # test assertions against the real SSH execution path.
+  real-ssh:
+    name: Real SSH end-to-end test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.4"
+      - name: Run real SSH test
+        run: sudo -E env "PATH=$PATH" bash test/e2e/real-ssh.sh

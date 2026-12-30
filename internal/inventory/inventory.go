@@ -38,6 +38,11 @@ type Device struct {
 	// Address is the reachable address (host:port or a UDS path). Treated as
 	// opaque data; never interpolated into a shell command.
 	Address string `yaml:"address"`
+	// SSHPublicKey is the device's SSH host public key (OpenSSH authorized_keys
+	// format, e.g. "ssh-ed25519 AAAA..."). When present, the gateway uses SSH
+	// execution instead of dry-run for read-only actions. Treated as opaque
+	// data; never interpolated into a shell command.
+	SSHPublicKey string `yaml:"ssh_host_key,omitempty"`
 	// Labels are free-form key/value metadata.
 	Labels map[string]string `yaml:"labels,omitempty"`
 }

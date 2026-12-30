@@ -182,6 +182,9 @@ message IssueCredentialRequest {
   uint32 ttl_seconds = 3;
   // The approval_id that authorized this issuance (if approval was required).
   string approval_id = 4;
+  // The gateway's ephemeral SSH public key (ed25519) to be signed into a
+  // short-lived user certificate. Only present for SSH-based execution.
+  bytes ssh_public_key = 5;
 }
 
 message IssueCredentialResponse {
@@ -191,6 +194,12 @@ message IssueCredentialResponse {
   int64 expires_at = 2;
   // Scopes the credential is valid for.
   repeated string scopes = 3;
+  // OpenSSH user certificate (binary format) signed by the SSH CA.
+  // Only present when ssh_public_key was provided in the request.
+  bytes signed_ssh_cert = 4;
+  // The force-command that the certificate restricts execution to.
+  // Only present when ssh_public_key was provided in the request.
+  string force_command = 5;
 }
 
 // Read the current killswitch state.

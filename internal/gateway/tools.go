@@ -192,9 +192,30 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
+
+	// Determine execution mode: SSH when the device has an SSH host key
+	// and the gateway has an SSH runner configured; dry-run otherwise.
+	useSSH := g.sshRunner != nil && device.SSHPublicKey != ""
+
 	for i, step := range rb.Steps {
-		// Execute via the dry-run executor. Steps are not individually
-		// re-authorized: the runbook-level decision covers them.
+		if useSSH {
+			// SSH execution path: the SSH runner generates an ephemeral
+			// keypair, requests a signed certificate from guardd, connects
+			// to the target, and runs the force-command guardd decided.
+			// Steps are not individually re-authorized: the runbook-level
+			// decision covers them.
+			runbookStepAction := "runbook:" + rb.Name
+			res, err := g.sshRunner.ExecuteSSH(ctx, g.newCredentialRequester(),
+				runbookStepAction, deviceID, device.Address, step.Params)
+			if err != nil {
+				fmt.Fprintf(&b, "step %d (%s): ssh error: %v\n", i, step.Action, err)
+				continue
+			}
+			fmt.Fprintf(&b, "step %d (%s): %s\n", i, step.Action, res.Summary)
+			continue
+		}
+
+		// Dry-run execution path.
 		ex := g.exec.Lookup(step.Action)
 		if ex == nil {
 			fmt.Fprintf(&b, "step %d (%s): no executor registered\n", i, step.Action)

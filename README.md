@@ -2,7 +2,7 @@
 
 **Remote Device Management Agent System** — an open-source control plane for managing your servers and devices without depending on any single closed-source agent.
 
-> **Status:** `pre-alpha, scaffold only` — This repository contains the project skeleton and interfaces. No production functionality is implemented yet.
+> **Status:** `pre-alpha` — The project skeleton, interfaces, and the first real execution path (read-only SSH) are implemented. Other executors remain dry-run.
 
 ---
 
@@ -13,7 +13,8 @@ flowchart LR
     subgraph ControlPlane["Control Plane (Go)"]
         CLI["CLI / farwarden"]
         GW["MCP Gateway\ninternal/gateway"]
-        EXEC["Executors (dry-run)\ninternal/executors"]
+        EXEC["Executors\ninternal/executors"]
+        SSH["SSH Runner\ninternal/executors/ssh.go"]
         INV["Inventory\ninternal/inventory"]
         RB["Runbooks\ninternal/runbooks"]
         AP["Approval Channels\ninternal/approval"]
@@ -25,6 +26,7 @@ flowchart LR
         CREDS["Credential Broker\ncrates/fw-creds"]
         KS["Killswitch\ncrates/fw-guardd"]
         APR["Approval State Machine\ncrates/fw-guardd"]
+        SSH_CA["SSH CA\ncrates/fw-guardd/src/ssh_ca.rs"]
     end
 
     CLI --> GW
@@ -34,13 +36,17 @@ flowchart LR
     GW -->|gRPC over UDS| KS
     GW -->|gRPC over UDS| APR
     GW --> EXEC
+    GW --> SSH
     GW --> INV
     GW --> RB
     GW --> AP
+    SSH -->|SSH + user cert| Target["Target Machine\nsshd + fw-wrapper"]
+    SSH_CA -->|signs cert| SSH
     AP -.->|ntfy / Telegram / Slack| Human["Human Operator"]
 
     style TrustedCore fill:#fff3cd,stroke:#856404
     style ControlPlane fill:#d4edda,stroke:#155724
+    style Target fill:#f8d7da,stroke:#721c24
 ```
 
 ---
@@ -65,15 +71,15 @@ Devices are tiered by criticality:
 
 | Layer | Language | Responsibilities |
 |-------|----------|------------------|
-| **Gateway / Control Plane** | Go | MCP server, request pipeline, approval channels, executors (SSH/AWS/GitHub/Cloudflare dry-run), inventory, runbook loading/rendering, CLI |
-| **Trusted Core (guardd)** | Rust | Policy decisions, hardcoded `FORBIDDEN` list, hash-chain audit, short-lived credential broker, killswitch, approval verification & state machine |
+| **Gateway / Control Plane** | Go | MCP server, request pipeline, approval channels, executors (SSH real + dry-run), inventory, runbook loading/rendering, CLI |
+| **Trusted Core (guardd)** | Rust | Policy decisions, hardcoded `FORBIDDEN` list, hash-chain audit, short-lived credential broker, killswitch, approval verification & state machine, SSH CA |
 
-Communication: **gRPC over Unix domain socket** (`proto/farwarden/guard/v1/guard.proto`).  
+Communication: **gRPC over Unix domain socket** (`proto/farwarden/guard/v2/guard.proto`).
 `guardd` verifies peer UID via `SO_PEERCRED`; socket mode `0600`; audit DB writable only by `guardd` system user.
 
 ---
 
-## Quickstart (Scaffold)
+## Quickstart
 
 ```bash
 # Prerequisites: Go 1.23+, Rust stable, buf, protoc-gen-go, protoc-gen-go-grpc
@@ -98,10 +104,13 @@ sudo -u farwarden-guardd ./bin/farwarden-guardd \
   --inventory config/guardd-inventory.example.yaml \
   --allowed-uid 1000 \
   --admin-uid 1001 \
-  --data-dir /var/lib/farwarden-guardd
+  --data-dir /var/lib/farwarden-guardd \
+  --ssh-ca-key-file /etc/farwarden/ssh-ca
 
-# Run gateway (in another terminal, dry-run by default)
-./bin/farwarden gateway serve --dry-run
+# Run gateway (in another terminal)
+# SSH execution is enabled automatically when any device in the inventory
+# carries an ssh_host_key field.
+./bin/farwarden gateway
 
 # CLI examples
 ./bin/farwarden --help
@@ -185,3 +194,58 @@ Apache-2.0 — see `LICENSE`.
 ## Contributing
 
 See `CONTRIBUTING.md`.
+
+## SSH Read-Only Execution (M1)
+
+The first real execution path: `farwarden runbook run <device> disk_usage|service_status|tail_logs` produces real output from the target machine over SSH.
+
+### How It Works
+
+1. **Ephemeral keypair**: The gateway generates a fresh ed25519 keypair per execution. Only the public key is sent to guardd.
+2. **SSH certificate**: guardd signs a short-lived (<=5 min) user certificate with a `force-command` critical option and a principal bound to the `device_id`. The gateway never constructs or modifies the force-command.
+3. **Host key verification**: The gateway verifies the target's SSH host key against the inventory entry. `InsecureIgnoreHostKey` is never used.
+4. **Execution**: The gateway connects via SSH, presents the certificate, and runs the force-command. The wrapper script on the target re-validates parameters against a whitelist.
+5. **Output capping**: Output is capped at 64 KiB and execution is bounded by a 30s timeout.
+
+### What Is Real vs Dry-Run
+
+| Action | Mode | Notes |
+|--------|------|-------|
+| `disk_usage` | **SSH** (real) | Executes `df -h` on the target via SSH |
+| `service_status` | **SSH** (real) | Executes `systemctl status` on the target via SSH |
+| `tail_logs` | **SSH** (real) | Executes `journalctl` on the target via SSH |
+| `restart_service` | Dry-run | Not yet implemented |
+| `deploy_release` | Dry-run | Not yet implemented |
+| `rollback` | Dry-run | Not yet implemented |
+
+### Target Machine Setup
+
+Run `scripts/install-farwarden-ssh.sh` on each target machine to:
+- Create the `fw-readonly` unprivileged user
+- Configure `sshd` with `TrustedUserCAKeys` and `AuthorizedPrincipalsFile`
+- Install the `/usr/local/bin/fw-wrapper` parameter-validation script
+- Set up log rotation and sudoers entries
+
+### Inventory Configuration
+
+Add `ssh_host_key` to the device entry in the gateway inventory:
+
+```yaml
+devices:
+  - id: web-01
+    name: Web Server
+    tier: tier0
+    address: 192.0.2.10:22
+    ssh_host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..."
+```
+
+### Guardd SSH CA
+
+guardd requires an ed25519 SSH CA private key (mode 0600):
+
+```bash
+ssh-keygen -t ed25519 -f /etc/farwarden/ssh-ca -N ""
+chmod 0600 /etc/farwarden/ssh-ca
+```
+
+Pass `--ssh-ca-key-file /etc/farwarden/ssh-ca` to guardd at startup.
