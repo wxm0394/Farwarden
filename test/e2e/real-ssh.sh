@@ -172,8 +172,8 @@ cargo build --release -p fw-guardd
 # Build gateway CLI
 go build -o "${WORKDIR}/farwarden" ./cmd/farwarden
 
-# Generate inventory with SSH host key
-HOST_KEY=$(ssh-keyscan -p 2222 -t rsa 127.0.0.1 2>/dev/null | head -1)
+# Generate inventory with SSH host key (ed25519 to match the host key we generated)
+HOST_KEY=$(ssh-keyscan -p 2222 -t ed25519 127.0.0.1 2>/dev/null | head -1)
 cat > "${INVDIR}/inventory.yaml" <<EOF
 devices:
   - id: test-device
@@ -194,7 +194,7 @@ head -c 32 /dev/urandom > "${INVDIR}/approval.key"
 chmod 0600 "${INVDIR}/approval.key"
 
 # Start guardd with SSH CA
-"${WORKDIR}/../../target/release/farwarden-guardd" \
+"$(pwd)/target/release/farwarden-guardd" \
     --socket "${SOCKDIR}/guardd.sock" \
     --admin-socket "${SOCKDIR}/guardd-admin.sock" \
     --inventory "${INVDIR}/inventory.yaml" \

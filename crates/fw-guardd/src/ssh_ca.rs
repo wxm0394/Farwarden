@@ -20,8 +20,12 @@ pub enum SshCaError {
 
 /// Validates that the CA key file is a regular file owned by EUID with permissions 0600 or stricter.
 pub fn validate_ca_key_file(path: &Path) -> Result<(), SshCaError> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| SshCaError::Validation(format!("failed to stat SSH CA key file {}: {e}", path.display())))?;
+    let meta = std::fs::metadata(path).map_err(|e| {
+        SshCaError::Validation(format!(
+            "failed to stat SSH CA key file {}: {e}",
+            path.display()
+        ))
+    })?;
     if !meta.is_file() {
         return Err(SshCaError::Validation(format!(
             "SSH CA key file {} is not a regular file",
@@ -90,8 +94,12 @@ impl SshCa {
         ttl_seconds: u32,
     ) -> Result<Vec<u8>, SshCaError> {
         let user_pubkey = PublicKey::from_bytes(public_key_bytes)
-            .or_else(|_| PublicKey::from_openssh(std::str::from_utf8(public_key_bytes).unwrap_or("")))
-            .map_err(|e| SshCaError::InvalidRequest(format!("invalid ephemeral public key: {e}")))?;
+            .or_else(|_| {
+                PublicKey::from_openssh(std::str::from_utf8(public_key_bytes).unwrap_or(""))
+            })
+            .map_err(|e| {
+                SshCaError::InvalidRequest(format!("invalid ephemeral public key: {e}"))
+            })?;
 
         let ttl = std::cmp::min(ttl_seconds, 300) as u64;
         let now = SystemTime::now()
@@ -102,7 +110,12 @@ impl SshCa {
         let valid_after = now.saturating_sub(10); // 10s clock skew tolerance
         let valid_before = now + ttl;
 
-        let mut builder = Builder::new_with_random_nonce(&mut rand::thread_rng(), &user_pubkey, valid_after, valid_before)?;
+        let mut builder = Builder::new_with_random_nonce(
+            &mut rand::thread_rng(),
+            &user_pubkey,
+            valid_after,
+            valid_before,
+        )?;
         builder.cert_type(CertType::User)?;
         builder.key_id(format!("farwarden-{device_id}-{now}"))?;
         builder.valid_principal(device_id)?;

@@ -38,7 +38,7 @@ func (r *guardCredentialRequester) IssueCredential(
 		return nil, err
 	}
 	return &executors.SSHCredential{
-		SignedCert:  resp.GetSignedSshCert(),
+		SignedCert:   resp.GetSignedSshCert(),
 		ForceCommand: resp.GetForceCommand(),
 	}, nil
 }

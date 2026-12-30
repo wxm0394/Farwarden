@@ -637,11 +637,17 @@ impl guard::guard_service_server::GuardService for GuardService {
 
         let mut signed_ssh_cert = Vec::new();
         if !req.ssh_public_key.is_empty() {
-            let ca = self.ssh_ca.as_ref().ok_or_else(|| {
-                Status::failed_precondition("SSH CA is not configured on guardd")
-            })?;
+            let ca = self
+                .ssh_ca
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("SSH CA is not configured on guardd"))?;
             signed_ssh_cert = ca
-                .issue_certificate(&req.ssh_public_key, &req.device_id, &force_command, req.ttl_seconds)
+                .issue_certificate(
+                    &req.ssh_public_key,
+                    &req.device_id,
+                    &force_command,
+                    req.ttl_seconds,
+                )
                 .map_err(|e| Status::invalid_argument(e.to_string()))?;
         }
 

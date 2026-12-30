@@ -9,10 +9,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
-	"golang.org/x/crypto/ssh"
 	"github.com/wxm0394/Farwarden/internal/executors"
 	"github.com/wxm0394/Farwarden/internal/gateway"
 	"github.com/wxm0394/Farwarden/internal/inventory"
+	"golang.org/x/crypto/ssh"
 )
 
 // newGatewayCmd builds the gateway subcommand. It runs the MCP server over
@@ -69,12 +69,12 @@ func runGateway(cfg *Config) error {
 	}
 
 	gw, err := gateway.New(guard, gateway.Options{
-		Inventory:  inv,
-		Runbooks:   rbs,
-		Executors:  reg,
-		Approval:   am,
-		SSHRunner:  sshRunner,
-		Logger:     log,
+		Inventory: inv,
+		Runbooks:  rbs,
+		Executors: reg,
+		Approval:  am,
+		SSHRunner: sshRunner,
+		Logger:    log,
 	})
 	if err != nil {
 		return err

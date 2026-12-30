@@ -27,12 +27,12 @@ import (
 
 // Gateway is the MCP server that fronts the guardd trusted core.
 type Gateway struct {
-	server   *mcp.Server
-	guard    GuardClient
-	inv      *inventory.Inventory
-	runbooks []*runbooks.Runbook
-	exec       *executors.Registry
-	approval   *approval.Manager
+	server    *mcp.Server
+	guard     GuardClient
+	inv       *inventory.Inventory
+	runbooks  []*runbooks.Runbook
+	exec      *executors.Registry
+	approval  *approval.Manager
 	sshRunner *executors.SSHRunner
 	logger    *slog.Logger
 }
@@ -71,12 +71,12 @@ func New(guard GuardClient, opts Options) (*Gateway, error) {
 	}
 
 	g := &Gateway{
-		server:   mcp.NewServer(&mcp.Implementation{Name: "farwarden-gateway", Version: "0.1.0"}, nil),
-		guard:    guard,
-		inv:      opts.Inventory,
-		runbooks: opts.Runbooks,
-		exec:     opts.Executors,
-		approval: opts.Approval,
+		server:    mcp.NewServer(&mcp.Implementation{Name: "farwarden-gateway", Version: "0.1.0"}, nil),
+		guard:     guard,
+		inv:       opts.Inventory,
+		runbooks:  opts.Runbooks,
+		exec:      opts.Executors,
+		approval:  opts.Approval,
 		sshRunner: opts.SSHRunner,
 		logger:    opts.Logger,
 	}

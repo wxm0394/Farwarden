@@ -402,7 +402,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(ca_key_path) = &args.ssh_ca_key_file {
         let ca = SshCa::load_from_file(ca_key_path).map_err(|e| {
-            format!("failed to load SSH CA key from {}: {e}", ca_key_path.display())
+            format!(
+                "failed to load SSH CA key from {}: {e}",
+                ca_key_path.display()
+            )
         })?;
         service = service.with_ssh_ca(ca);
         info!("loaded SSH CA key from {}", ca_key_path.display());

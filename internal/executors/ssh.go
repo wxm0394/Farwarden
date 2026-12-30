@@ -2,8 +2,8 @@ package executors
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -149,13 +149,13 @@ func (r *SSHRunner) ExecuteSSH(
 	if err != nil {
 		return nil, fmt.Errorf("ssh: dial %s: %w", address, err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	session, err := conn.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("ssh: new session: %w", err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 
 	// Capture stdout and stderr into a capped buffer.
 	var output strings.Builder
