@@ -4,7 +4,9 @@ set -euo pipefail
 [[ ${CI:-} = true && $EUID -eq 0 ]] || { echo 'Requires a disposable root CI runner' >&2; exit 1; }
 ! id fw-readonly &>/dev/null
 [[ ! -e /usr/local/bin/fw-wrapper ]]
-w=$(mktemp -d)
+# sshd StrictModes walks up from every key/principals file and rejects world-writable
+# directories, so the fixture root must not live under /tmp (1777 on runners).
+w=$(mktemp -d /root/fw-real-ssh.XXXXXX)
 pids=()
 cleanup() {
     local status=$?
