@@ -7,6 +7,11 @@ set -euo pipefail
 # sshd StrictModes walks up from every key/principals file and rejects world-writable
 # directories, so the fixture root must not live under /tmp (1777 on runners).
 w=$(mktemp -d /root/fw-real-ssh.XXXXXX)
+# sshd reads AuthorizedPrincipalsFile as the login user (fw-readonly), which cannot
+# traverse /root (0700), so principals files go under /etc/ssh instead: traversable,
+# not world-writable, same place install-farwarden-ssh.sh puts them in production.
+principals_dir=$(mktemp -d /etc/ssh/fw-real-ssh.XXXXXX)
+chmod 0755 "$principals_dir"
 pids=()
 cleanup() {
     local status=$?
@@ -16,7 +21,7 @@ cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     userdel fw-readonly 2>/dev/null || true
     rm -f /usr/local/bin/fw-wrapper
-    rm -rf "$w"
+    rm -rf "$w" "$principals_dir"
 }
 trap cleanup EXIT
 chmod 0711 "$w"
@@ -31,8 +36,8 @@ for site in a b; do
     port=2222; principal=test-device
     if [[ $site = b ]]; then port=2223; principal=other-device; fi
     ssh-keygen -q -t ed25519 -N '' -f "$w/host-$site"
-    printf '%s\n' "$principal" > "$w/principals-$site"
-    chmod 0644 "$w/principals-$site" "$w/ca.pub"
+    printf '%s\n' "$principal" > "$principals_dir/principals-$site"
+    chmod 0644 "$principals_dir/principals-$site" "$w/ca.pub"
     printf '[127.0.0.1]:%s %s\n' "$port" "$(cat "$w/host-$site.pub")" >> "$w/known_hosts"
     cat > "$w/sshd-$site" <<CONFIG
 Port $port
@@ -40,7 +45,7 @@ ListenAddress 127.0.0.1
 HostKey $w/host-$site
 PidFile $w/pid-$site
 TrustedUserCAKeys $w/ca.pub
-AuthorizedPrincipalsFile $w/principals-$site
+AuthorizedPrincipalsFile $principals_dir/principals-$site
 AuthorizedKeysFile none
 AuthenticationMethods publickey
 PasswordAuthentication no
