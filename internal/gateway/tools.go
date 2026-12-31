@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
+	"github.com/wxm0394/Farwarden/internal/executors"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
 )
 
@@ -130,7 +131,7 @@ func (g *Gateway) handleRunbookGet(_ context.Context, req *mcp.CallToolRequest) 
 func runbookRunTool() *mcp.Tool {
 	return &mcp.Tool{
 		Name:        "runbook_run",
-		Description: "Run a runbook against a device. The runbook is authorized as a whole by guardd, then executed in dry-run mode.",
+		Description: "Run a runbook against a device. The runbook is authorized as a whole by guardd, then executed over SSH for supported runbooks on keyed devices, or in dry-run mode.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"device_id", "runbook"},
@@ -144,7 +145,7 @@ func runbookRunTool() *mcp.Tool {
 
 // handleRunbookRun implements runbook_run. It authorizes the runbook as a
 // whole against guardd (using the canonical "runbook:<name>" action), then
-// executes each step via the dry-run executor. Authorization is per-runbook,
+// executes via SSH or the dry-run executor. Authorization is per-runbook,
 // not per-step: the policy engine grades the runbook, not its individual
 // steps. Fail-closed: if guardd is unreachable, the runbook is denied.
 func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -192,9 +193,23 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
+
+	if device.SSHPublicKey != "" && executors.SSHRunbook(rb.Name) {
+		if g.sshRunner == nil {
+			return toolError("SSH runner is not configured"), nil
+		}
+		res, err := g.sshRunner.ExecuteSSHRunbook(ctx, g.guard, rb, device)
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		if !res.OK {
+			return toolError(res.Summary + "\n" + res.Details["output"]), nil
+		}
+		b.WriteString(res.Details["output"])
+		return toolResult(b.String()), nil
+	}
 	for i, step := range rb.Steps {
-		// Execute via the dry-run executor. Steps are not individually
-		// re-authorized: the runbook-level decision covers them.
+		// Dry-run execution path.
 		ex := g.exec.Lookup(step.Action)
 		if ex == nil {
 			fmt.Fprintf(&b, "step %d (%s): no executor registered\n", i, step.Action)

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Restricted login shell for fw-readonly. Never evaluate the command string.
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = -c ] || exit 126
+export LC_ALL=C
+case "$2" in
+    '/usr/local/bin/fw-wrapper disk_usage /var')
+        exec /usr/bin/df -h -- /var ;;
+    '/usr/local/bin/fw-wrapper service_status nginx')
+        exec /usr/bin/systemctl show --no-pager --property=Id,LoadState,ActiveState,SubState -- nginx.service ;;
+    '/usr/local/bin/fw-wrapper tail_logs /var/log/nginx/access.log 50')
+        exec /usr/bin/tail -n 50 -- /var/log/nginx/access.log ;;
+    *) printf '%s\n' 'Farwarden: command or parameters not allowed' >&2; exit 126 ;;
+esac

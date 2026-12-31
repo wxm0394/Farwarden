@@ -28,6 +28,7 @@ use crate::guard;
 use crate::inventory::{Inventory, InventoryError};
 use crate::killswitch::KillswitchStore;
 use crate::peer;
+use crate::ssh_ca::SshCa;
 use fw_audit::AuditStore;
 use fw_creds::{CredentialBroker, DummyBroker};
 use fw_policy::{Action, Actor, Decision, DeviceTier, PolicyEngine, RiskLevel};
@@ -67,6 +68,8 @@ pub struct GuardService {
     allowed_uid: u32,
     /// Approval TTL in seconds.
     approval_ttl_seconds: u64,
+    /// SSH CA instance if configured.
+    ssh_ca: Option<Arc<SshCa>>,
 }
 
 impl GuardService {
@@ -89,7 +92,14 @@ impl GuardService {
             issued_credentials: Arc::new(Mutex::new(HashMap::new())),
             allowed_uid,
             approval_ttl_seconds,
+            ssh_ca: None,
         })
+    }
+
+    /// Set the SSH CA instance for signing short-lived certificates.
+    pub fn with_ssh_ca(mut self, ssh_ca: SshCa) -> Self {
+        self.ssh_ca = Some(Arc::new(ssh_ca));
+        self
     }
 
     /// Configure the HMAC-SHA256 verification key for approval credentials.
@@ -577,6 +587,38 @@ impl guard::guard_service_server::GuardService for GuardService {
             ));
         }
 
+        // Only fixed read-only operations can become SSH commands. No caller input
+        // is interpolated into the command. Rejected SSH requests cannot consume approvals.
+        let (force_command, signed_ssh_cert) = if req.ssh_public_key.is_empty() {
+            (String::new(), Vec::new())
+        } else {
+            let command = match req.action_name.as_str() {
+                "runbook:disk_usage" => "/usr/local/bin/fw-wrapper disk_usage /var",
+                "runbook:service_status" => "/usr/local/bin/fw-wrapper service_status nginx",
+                "runbook:tail_logs" => {
+                    "/usr/local/bin/fw-wrapper tail_logs /var/log/nginx/access.log 50"
+                }
+                _ => {
+                    return Err(Status::permission_denied(
+                        "action has no read-only SSH operation",
+                    ))
+                }
+            };
+            let ca = self
+                .ssh_ca
+                .as_ref()
+                .ok_or_else(|| Status::failed_precondition("SSH CA is not configured on guardd"))?;
+            let cert = ca
+                .issue_certificate(
+                    &req.ssh_public_key,
+                    &req.device_id,
+                    command,
+                    req.ttl_seconds,
+                )
+                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            (command.to_string(), cert)
+        };
+
         let mut consumed_approval_id = None;
         if !req.approval_id.is_empty() {
             let now = now_secs();
@@ -648,6 +690,7 @@ impl guard::guard_service_server::GuardService for GuardService {
                 "device_id": req.device_id,
                 "credential_id": cred.credential_id,
                 "approval_id": req.approval_id,
+                "force_command": force_command,
             }),
             None,
         )?;
@@ -656,6 +699,8 @@ impl guard::guard_service_server::GuardService for GuardService {
             credential_id: cred.credential_id,
             expires_at: cred.expires_at,
             scopes: cred.scopes,
+            signed_ssh_cert,
+            force_command,
         }))
     }
 
@@ -942,6 +987,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap_err();
@@ -984,6 +1030,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap_err();
@@ -996,6 +1043,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap()
@@ -1009,6 +1057,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap_err();
@@ -1104,6 +1153,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap()
@@ -1193,6 +1243,7 @@ mod tests {
                 device_id: "prod-02".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap_err();
@@ -1244,6 +1295,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await
             .unwrap()
@@ -1380,6 +1432,7 @@ mod tests {
                         device_id: "prod-01".into(),
                         ttl_seconds: 60,
                         approval_id: app_id,
+                        ssh_public_key: vec![],
                     }))
                     .await
             }));
@@ -1448,6 +1501,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 0,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await;
         assert!(fail_res.is_err(), "issuance with 0 TTL must fail");
@@ -1460,6 +1514,7 @@ mod tests {
                 device_id: "prod-01".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
+                ssh_public_key: vec![],
             }))
             .await;
         assert!(ok_res.is_ok(), "issuance after rollback must succeed");

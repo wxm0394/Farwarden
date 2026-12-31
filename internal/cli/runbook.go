@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	guardv2 "github.com/wxm0394/Farwarden/gen/go/farwarden/guard/v2"
+	"github.com/wxm0394/Farwarden/internal/executors"
 	"github.com/wxm0394/Farwarden/internal/runbooks"
 )
 
@@ -30,6 +31,7 @@ func (e *ExitError) Error() string {
 
 // runbookGuard is the guardd surface that `runbook run` needs.
 type runbookGuard interface {
+	executors.SSHGuard
 	Decide(ctx context.Context, req *guardv2.DecideRequest) (*guardv2.DecideResponse, error)
 	Close() error
 }
@@ -82,7 +84,7 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 		},
 		&cobra.Command{
 			Use:   "run DEVICE_ID RUNBOOK",
-			Short: "Run a runbook against a device (dry-run, fail-closed)",
+			Short: "Run a runbook against a device (fail-closed)",
 			Args:  cobra.ExactArgs(2),
 			RunE: func(_ *cobra.Command, args []string) error {
 				return runRunbook(cfg, args[0], args[1])
@@ -93,8 +95,7 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 }
 
 // runRunbook authorizes the runbook as a whole against guardd (using the
-// canonical "runbook:<name>" action), then executes each step via the dry-run
-// executor. Authorization is per-runbook, not per-step: the policy engine
+// canonical "runbook:<name>" action), then executes via SSH or dry-run. Authorization is per-runbook, not per-step: the policy engine
 // grades the runbook, not its individual steps. Fail-closed: if guardd is
 // unreachable, the runbook is denied.
 //
@@ -160,6 +161,19 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	}
 
 	fmt.Printf("runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
+	if device.SSHPublicKey != "" && executors.SSHRunbook(rb.Name) {
+		runner := executors.NewSSHRunner(executors.SSHOptions{})
+		res, err := runner.ExecuteSSHRunbook(ctx, guard, rb, device)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s\n", res.Details["output"])
+		if !res.OK {
+			return fmt.Errorf("ssh: %s", res.Summary)
+		}
+		return nil
+	}
+
 	for i, step := range rb.Steps {
 		// Execute via the dry-run executor. Steps are not individually
 		// re-authorized: the runbook-level decision covers them.

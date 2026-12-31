@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/spf13/cobra"
+	"github.com/wxm0394/Farwarden/internal/executors"
 	"github.com/wxm0394/Farwarden/internal/gateway"
 )
 
@@ -54,6 +55,7 @@ func runGateway(cfg *Config) error {
 		Runbooks:  rbs,
 		Executors: reg,
 		Approval:  am,
+		SSHRunner: executors.NewSSHRunner(executors.SSHOptions{}),
 		Logger:    log,
 	})
 	if err != nil {

@@ -33,6 +33,8 @@ serde_yaml.workspace = true
 rusqlite.workspace = true
 async-stream.workspace = true
 nix.workspace = true
+ssh-key.workspace = true
+rand.workspace = true
 fw-policy = { path = "../fw-policy", version = "0.1.0" }
 fw-audit = { path = "../fw-audit", version = "0.1.0" }
 fw-creds = { path = "../fw-creds", version = "0.1.0" }

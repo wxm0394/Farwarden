@@ -2,7 +2,7 @@
 
 **Remote Device Management Agent System** — an open-source control plane for managing your servers and devices without depending on any single closed-source agent.
 
-> **Status:** `pre-alpha, scaffold only` — This repository contains the project skeleton and interfaces. No production functionality is implemented yet.
+> **Status:** `pre-alpha` — The project skeleton, interfaces, and the first real execution path (read-only SSH) are implemented. Other executors remain dry-run.
 
 ---
 
@@ -13,7 +13,8 @@ flowchart LR
     subgraph ControlPlane["Control Plane (Go)"]
         CLI["CLI / farwarden"]
         GW["MCP Gateway\ninternal/gateway"]
-        EXEC["Executors (dry-run)\ninternal/executors"]
+        EXEC["Executors\ninternal/executors"]
+        SSH["SSH Runner\ninternal/executors/ssh.go"]
         INV["Inventory\ninternal/inventory"]
         RB["Runbooks\ninternal/runbooks"]
         AP["Approval Channels\ninternal/approval"]
@@ -25,6 +26,7 @@ flowchart LR
         CREDS["Credential Broker\ncrates/fw-creds"]
         KS["Killswitch\ncrates/fw-guardd"]
         APR["Approval State Machine\ncrates/fw-guardd"]
+        SSH_CA["SSH CA\ncrates/fw-guardd/src/ssh_ca.rs"]
     end
 
     CLI --> GW
@@ -34,13 +36,17 @@ flowchart LR
     GW -->|gRPC over UDS| KS
     GW -->|gRPC over UDS| APR
     GW --> EXEC
+    GW --> SSH
     GW --> INV
     GW --> RB
     GW --> AP
+    SSH -->|SSH + user cert| Target["Target Machine\nsshd + fw-wrapper"]
+    SSH_CA -->|signs cert| SSH
     AP -.->|ntfy / Telegram / Slack| Human["Human Operator"]
 
     style TrustedCore fill:#fff3cd,stroke:#856404
     style ControlPlane fill:#d4edda,stroke:#155724
+    style Target fill:#f8d7da,stroke:#721c24
 ```
 
 ---
@@ -65,15 +71,15 @@ Devices are tiered by criticality:
 
 | Layer | Language | Responsibilities |
 |-------|----------|------------------|
-| **Gateway / Control Plane** | Go | MCP server, request pipeline, approval channels, executors (SSH/AWS/GitHub/Cloudflare dry-run), inventory, runbook loading/rendering, CLI |
-| **Trusted Core (guardd)** | Rust | Policy decisions, hardcoded `FORBIDDEN` list, hash-chain audit, short-lived credential broker, killswitch, approval verification & state machine |
+| **Gateway / Control Plane** | Go | MCP server, request pipeline, approval channels, executors (SSH real + dry-run), inventory, runbook loading/rendering, CLI |
+| **Trusted Core (guardd)** | Rust | Policy decisions, hardcoded `FORBIDDEN` list, hash-chain audit, short-lived credential broker, killswitch, approval verification & state machine, SSH CA |
 
-Communication: **gRPC over Unix domain socket** (`proto/farwarden/guard/v1/guard.proto`).  
+Communication: **gRPC over Unix domain socket** (`proto/farwarden/guard/v2/guard.proto`).
 `guardd` verifies peer UID via `SO_PEERCRED`; socket mode `0600`; audit DB writable only by `guardd` system user.
 
 ---
 
-## Quickstart (Scaffold)
+## Quickstart
 
 ```bash
 # Prerequisites: Go 1.23+, Rust stable, buf, protoc-gen-go, protoc-gen-go-grpc
@@ -98,10 +104,13 @@ sudo -u farwarden-guardd ./bin/farwarden-guardd \
   --inventory config/guardd-inventory.example.yaml \
   --allowed-uid 1000 \
   --admin-uid 1001 \
-  --data-dir /var/lib/farwarden-guardd
+  --data-dir /var/lib/farwarden-guardd \
+  --ssh-ca-key-file /etc/farwarden/ssh-ca
 
-# Run gateway (in another terminal, dry-run by default)
-./bin/farwarden gateway serve --dry-run
+# Run gateway (in another terminal)
+# SSH execution is enabled automatically when any device in the inventory
+# carries an ssh_host_key field.
+./bin/farwarden gateway
 
 # CLI examples
 ./bin/farwarden --help
@@ -185,3 +194,22 @@ Apache-2.0 — see `LICENSE`.
 ## Contributing
 
 See `CONTRIBUTING.md`.
+
+## SSH Read-Only Execution (M1)
+
+The CLI and MCP gateway use SSH for these fixed runbooks when the selected device has a pinned host key:
+
+- `disk_usage`: filesystem usage for `/var`.
+- `service_status`: systemd load, active, and sub-state for `nginx.service`.
+- `tail_logs`: the last 50 lines of `/var/log/nginx/access.log`.
+
+Without a pinned host key, execution remains dry-run. Other runbooks remain dry-run even on keyed devices. An SSH error or nonzero remote exit fails the run; it never falls back to dry-run. The killswitch continues to allow read-only operations per the [policy specification](docs/policy-spec.md).
+
+### Guardd and target setup
+
+1. Generate an Ed25519 CA with OpenSSH. Set the private key to mode `0600`, make it owned by guardd's effective user, and pass its path to guardd using `--ssh-ca-key-file`. Copy only the CA public key to the target.
+2. On the target, run [`scripts/install-farwarden-ssh.sh`](scripts/install-farwarden-ssh.sh) as root with the device ID and CA public-key path as arguments. It creates an unprivileged `fw-readonly` account, installs the restricted shell, and scopes SSH trust and the authorized principal to that account. Review the effective sshd settings before reloading the service. No sudo privileges or broad log-reading groups are required.
+3. Grant `fw-readonly` read access to the allowlisted nginx access log and traversal on its parent directories if needed. Ensure your log rotation preserves or restores that access. Keep the log and its parent directories non-writable to the account. Without read access the runbook fails.
+4. Register the same device ID in both inventories. The CLI and gateway inventory takes `name`, `tier` (e.g. `tier1`), SSH `address` (host and port), and `ssh_host_key`. Obtain the public host key from a trusted source and use OpenSSH public-key format (`ssh-ed25519 BASE64`), without a known-hosts hostname prefix. Guardd uses a separate [inventory](config/guardd-inventory.example.yaml) with only `id` and numeric `tier` per device.
+
+For each execution, the client generates a fresh Ed25519 keypair and sends only the public key to guardd. The [v2 credential RPC](proto/farwarden/guard/v2/guard.proto:175) carries that public key and returns the signed certificate and guardd-selected force command. It does not accept command text. Guardd authorizes the canonical runbook action and issues a user certificate bound to the device ID, valid for at most five minutes, with no extensions. The target shell independently checks the exact operation and arguments. SSH execution, including credential acquisition, is limited to 30 seconds and combined stdout/stderr is capped at 64 KiB.
