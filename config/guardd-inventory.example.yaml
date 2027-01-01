@@ -1,13 +1,53 @@
 # Farwarden guardd device inventory example.
 # Copy to config/guardd-inventory.yaml and customize.
-# Used strictly by farwarden-guardd to resolve device criticality tiers.
-# Guardd inventory only contains 'id' and numeric 'tier' (0, 1, or 2).
+# Used strictly by farwarden-guardd to resolve device criticality tiers and
+# per-device operation whitelists.
+#
+# Each device has:
+#   - id:   unique device identifier (must match the gateway's device_id)
+#   - tier: numeric criticality tier (0, 1, or 2)
+#   - allowed_mounts:    mount points the device may run disk_usage against
+#   - allowed_services:  service names the device may run service_status against
+#   - allowed_log_paths: log paths the device may run tail_logs against
+#
+# The gateway only ever passes "device + operation + a whitelisted name" to
+# guardd. guardd validates the name against the device's whitelist and builds
+# the force-command; the target host's fw-wrapper re-validates against its own
+# root-owned whitelist files. Raw commands are never accepted.
 devices:
   - id: web-01
     tier: 0
+    allowed_mounts:
+      - /var
+    allowed_services:
+      - nginx
+    allowed_log_paths:
+      - /var/log/nginx/access.log
   - id: db-01
     tier: 0
+    allowed_mounts:
+      - /var
+      - /data
+    allowed_services:
+      - postgresql
+    allowed_log_paths:
+      - /var/log/postgresql/postgresql.log
   - id: dev-01
     tier: 1
+    allowed_mounts:
+      - /var
+      - /home
+    allowed_services:
+      - nginx
+      - postgresql
+    allowed_log_paths:
+      - /var/log/nginx/access.log
+      - /var/log/postgresql/postgresql.log
   - id: ci-runner-01
     tier: 2
+    allowed_mounts:
+      - /var
+    allowed_services:
+      - docker
+    allowed_log_paths:
+      - /var/log/docker/daemon.log

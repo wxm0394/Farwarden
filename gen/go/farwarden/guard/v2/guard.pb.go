@@ -1051,7 +1051,12 @@ type IssueCredentialRequest struct {
 	ApprovalId string `protobuf:"bytes,4,opt,name=approval_id,json=approvalId,proto3" json:"approval_id,omitempty"`
 	// The gateway's ephemeral SSH public key (ed25519) to be signed into a
 	// short-lived user certificate. Only present for SSH-based execution.
-	SshPublicKey  []byte `protobuf:"bytes,5,opt,name=ssh_public_key,json=sshPublicKey,proto3" json:"ssh_public_key,omitempty"`
+	SshPublicKey []byte `protobuf:"bytes,5,opt,name=ssh_public_key,json=sshPublicKey,proto3" json:"ssh_public_key,omitempty"`
+	// The whitelisted operation parameter (mount point, service name, or log
+	// path) the credential is scoped to. guardd validates it against the
+	// device's per-device whitelist and never trusts a raw command from the
+	// gateway. Empty means the device's default for the operation.
+	ParamName     string `protobuf:"bytes,6,opt,name=param_name,json=paramName,proto3" json:"param_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1119,6 +1124,13 @@ func (x *IssueCredentialRequest) GetSshPublicKey() []byte {
 		return x.SshPublicKey
 	}
 	return nil
+}
+
+func (x *IssueCredentialRequest) GetParamName() string {
+	if x != nil {
+		return x.ParamName
+	}
+	return ""
 }
 
 type IssueCredentialResponse struct {
@@ -1456,7 +1468,7 @@ const file_farwarden_guard_v2_guard_proto_rawDesc = "" +
 	"\x05valid\x18\x01 \x01(\bR\x05valid\x12!\n" +
 	"\frecord_count\x18\x02 \x01(\x04R\vrecordCount\x12,\n" +
 	"\x12first_broken_index\x18\x03 \x01(\x04R\x10firstBrokenIndex\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xbe\x01\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"\xdd\x01\n" +
 	"\x16IssueCredentialRequest\x12\x1f\n" +
 	"\vaction_name\x18\x01 \x01(\tR\n" +
 	"actionName\x12\x1b\n" +
@@ -1465,7 +1477,9 @@ const file_farwarden_guard_v2_guard_proto_rawDesc = "" +
 	"ttlSeconds\x12\x1f\n" +
 	"\vapproval_id\x18\x04 \x01(\tR\n" +
 	"approvalId\x12$\n" +
-	"\x0essh_public_key\x18\x05 \x01(\fR\fsshPublicKey\"\xc2\x01\n" +
+	"\x0essh_public_key\x18\x05 \x01(\fR\fsshPublicKey\x12\x1d\n" +
+	"\n" +
+	"param_name\x18\x06 \x01(\tR\tparamName\"\xc2\x01\n" +
 	"\x17IssueCredentialResponse\x12#\n" +
 	"\rcredential_id\x18\x01 \x01(\tR\fcredentialId\x12\x1d\n" +
 	"\n" +

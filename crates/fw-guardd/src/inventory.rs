@@ -63,12 +63,42 @@ pub struct DeviceEntry {
     pub id: String,
     /// Device criticality tier (0, 1, or 2).
     pub tier: u32,
+    /// Allowed mount points for the `disk_usage` operation. Empty means the
+    /// device has no allowed mount points (fail-closed).
+    #[serde(default)]
+    pub allowed_mounts: Vec<String>,
+    /// Allowed service names for the `service_status` operation. Empty means
+    /// the device has no allowed services (fail-closed).
+    #[serde(default)]
+    pub allowed_services: Vec<String>,
+    /// Allowed log paths for the `tail_logs` operation. Empty means the device
+    /// has no allowed log paths (fail-closed).
+    #[serde(default)]
+    pub allowed_log_paths: Vec<String>,
 }
 
-/// The parsed inventory: a map of device_id -> tier.
+/// Per-device details resolved from the inventory: the criticality tier and the
+/// per-device operation whitelists (mount points, service names, log paths).
+///
+/// guardd is the sole authority for these whitelists. The gateway only passes a
+/// whitelisted name; it never passes a raw command, and guardd never trusts a
+/// name that is not present in the device's whitelist.
+#[derive(Debug, Clone)]
+pub struct DeviceDetails {
+    /// Device criticality tier.
+    pub tier: DeviceTier,
+    /// Allowed mount points for the `disk_usage` operation.
+    pub allowed_mounts: Vec<String>,
+    /// Allowed service names for the `service_status` operation.
+    pub allowed_services: Vec<String>,
+    /// Allowed log paths for the `tail_logs` operation.
+    pub allowed_log_paths: Vec<String>,
+}
+
+/// The parsed inventory: a map of device_id -> device details.
 #[derive(Debug, Clone)]
 pub struct Inventory {
-    devices: HashMap<String, DeviceTier>,
+    devices: HashMap<String, DeviceDetails>,
 }
 
 impl Inventory {
@@ -139,19 +169,30 @@ impl Inventory {
                     ))
                 }
             };
-            if devices.insert(entry.id.clone(), tier).is_some() {
+            let details = DeviceDetails {
+                tier,
+                allowed_mounts: entry.allowed_mounts,
+                allowed_services: entry.allowed_services,
+                allowed_log_paths: entry.allowed_log_paths,
+            };
+            if devices.insert(entry.id.clone(), details).is_some() {
                 return Err(InventoryError::DuplicateDevice(entry.id));
             }
         }
         Ok(Self { devices })
     }
 
-    /// Resolve the tier for a device id. Unknown devices are rejected.
-    pub fn tier_for(&self, device_id: &str) -> Result<DeviceTier, InventoryError> {
+    /// Resolve the full details (tier + operation whitelists) for a device id.
+    /// Unknown devices are rejected.
+    pub fn device_details(&self, device_id: &str) -> Result<&DeviceDetails, InventoryError> {
         self.devices
             .get(device_id)
-            .copied()
             .ok_or_else(|| InventoryError::UnknownDevice(device_id.to_string()))
+    }
+
+    /// Resolve the tier for a device id. Unknown devices are rejected.
+    pub fn tier_for(&self, device_id: &str) -> Result<DeviceTier, InventoryError> {
+        Ok(self.device_details(device_id)?.tier)
     }
 
     /// Number of devices in the inventory.
@@ -188,12 +229,15 @@ mod tests {
     #[test]
     fn parses_valid_inventory() {
         let inv = Inventory::parse(
-            b"devices:\n  - id: prod-01\n    tier: 0\n  - id: dev-01\n    tier: 1\n",
+            b"devices:\n  - id: prod-01\n    tier: 0\n    allowed_mounts:\n      - /var\n  - id: dev-01\n    tier: 1\n",
         )
         .unwrap();
         assert_eq!(inv.len(), 2);
         assert_eq!(inv.tier_for("prod-01").unwrap(), DeviceTier::Tier0);
         assert_eq!(inv.tier_for("dev-01").unwrap(), DeviceTier::Tier1);
+        let details = inv.device_details("prod-01").unwrap();
+        assert_eq!(details.allowed_mounts, vec!["/var"]);
+        assert!(details.allowed_services.is_empty());
     }
 
     #[test]

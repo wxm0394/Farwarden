@@ -21,11 +21,18 @@ cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     userdel fw-readonly 2>/dev/null || true
     rm -f /usr/local/bin/fw-wrapper
+    rm -rf /etc/farwarden/whitelist
     rm -rf "$w" "$principals_dir"
 }
 trap cleanup EXIT
 chmod 0711 "$w"
 install -m 0755 scripts/fw-wrapper /usr/local/bin/fw-wrapper
+# Create root-owned whitelist directory and files for fw-wrapper secondary validation.
+install -d -m 0755 /etc/farwarden/whitelist
+printf '/var\n' > /etc/farwarden/whitelist/disk_usage
+printf 'nginx\n' > /etc/farwarden/whitelist/service_status
+printf '/var/log/nginx/access.log\n' > /etc/farwarden/whitelist/tail_logs
+chmod 0644 /etc/farwarden/whitelist/*
 useradd --system --no-create-home --home-dir /nonexistent --shell /usr/local/bin/fw-wrapper --password '*' fw-readonly
 install -d -m 0755 /run/sshd
 mkdir "$w/data"
@@ -71,8 +78,14 @@ cat > "$w/guard.yaml" <<'YAML'
 devices:
   - id: test-device
     tier: 1
+    allowed_mounts: [/var]
+    allowed_services: [nginx]
+    allowed_log_paths: [/var/log/nginx/access.log]
   - id: other-device
     tier: 1
+    allowed_mounts: [/var]
+    allowed_services: [nginx]
+    allowed_log_paths: [/var/log/nginx/access.log]
 YAML
 chmod 0600 "$w/guard.yaml"
 inventory() {
@@ -117,6 +130,18 @@ assert_failure() {
         return 1
     fi
 }
+# assert_audit greps the guardd SQLite audit log for an execution record with the
+# given event_type and phase. The audit DB is append-only and written by guardd.
+assert_audit() {
+    local event_type=$1 phase=$2
+    local rows
+    rows=$(sqlite3 "$w/data/audit.db" "SELECT payload FROM audit WHERE event_type='$event_type' AND payload LIKE '%\"phase\":\"$phase\"%'")
+    if [[ -z $rows ]]; then
+        printf 'Expected audit %s phase %s, found none:\n' "$event_type" "$phase" >&2
+        sqlite3 "$w/data/audit.db" "SELECT event_type, payload FROM audit WHERE event_type LIKE 'execution_%'" >&2 || true
+        return 1
+    fi
+}
 marker="farwarden-real-ssh-$(cat /proc/sys/kernel/random/uuid)"
 printf '%s\n' "$marker" >> /var/log/nginx/access.log
 setfacl -m u:fw-readonly:x /var/log/nginx
@@ -124,8 +149,16 @@ setfacl -m u:fw-readonly:r /var/log/nginx/access.log
 assert_output 'Filesystem' run test-device disk_usage
 assert_output 'Id=nginx.service' run test-device service_status
 assert_output "$marker" run test-device tail_logs
+# tail_logs output must be explicitly marked as untrusted data.
+assert_output 'UNTRUSTED DATA BEGIN' run test-device tail_logs
+assert_output 'UNTRUSTED DATA END' run test-device tail_logs
 assert_output 'Filesystem' run other-device disk_usage
 assert_failure 1 'host key mismatch' "${fw[@]}" --inventory "$w/wrong-key.yaml" --runbooks config/runbooks runbook run test-device disk_usage
+# Successful executions must leave execution_success records for both phases.
+assert_audit execution_success start
+assert_audit execution_success finish
+# The failed run (host key mismatch) must still leave an execution_failure record.
+assert_audit execution_failure finish
 
 probe() {
     ssh -F /dev/null -p "$1" -i "$w/probe" -o BatchMode=yes -o IdentitiesOnly=yes \
@@ -151,3 +184,5 @@ assert_output 'killswitch enabled=true' "${fw[@]}" killswitch set true 'real SSH
 assert_output 'Filesystem' run test-device disk_usage
 assert_output 'Id=nginx.service' run test-device service_status
 assert_output "$marker" run test-device tail_logs
+assert_output 'UNTRUSTED DATA BEGIN' run test-device tail_logs
+assert_output 'UNTRUSTED DATA END' run test-device tail_logs

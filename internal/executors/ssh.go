@@ -62,6 +62,8 @@ func NewSSHRunner(opts SSHOptions) *SSHRunner {
 
 // SSHCredential is the result of requesting an SSH certificate from guardd.
 type SSHCredential struct {
+	// CredentialID is the handle guardd issued for this execution.
+	CredentialID string
 	// SignedCert is the OpenSSH user certificate (binary wire format).
 	SignedCert []byte
 	// ForceCommand is the force-command critical option guardd enforced.
@@ -70,9 +72,12 @@ type SSHCredential struct {
 
 // CredentialRequester requests an SSH certificate from guardd. The gateway
 // implements this by calling guardd's IssueCredential RPC with the ephemeral
-// public key.
+// public key and the whitelisted operation parameter (mount point, service
+// name, or log path). guardd validates the parameter against the device's
+// per-device whitelist and never trusts a raw command from the gateway.
 type CredentialRequester interface {
-	IssueCredential(ctx context.Context, actionName, deviceID string, sshPublicKey []byte, ttlSeconds uint32) (*SSHCredential, error)
+	IssueCredential(ctx context.Context, actionName, deviceID, paramName string, sshPublicKey []byte, ttlSeconds uint32) (*SSHCredential, error)
+	ReportExecution(ctx context.Context, credentialID, phase string, ok bool, summary string) error
 }
 
 // ExecuteSSH runs a single read-only action over SSH. It:
@@ -85,11 +90,13 @@ type CredentialRequester interface {
 //
 // The actionName must be one of the read-only actions guardd knows how to
 // map to a force-command: "runbook:disk_usage", "runbook:service_status",
-// "runbook:tail_logs".
+// "runbook:tail_logs". The paramName is the whitelisted operation parameter
+// (mount point, service name, or log path) that guardd validates against the
+// device's per-device whitelist.
 func (r *SSHRunner) ExecuteSSH(
 	ctx context.Context,
 	requester CredentialRequester,
-	actionName, deviceID, address string,
+	actionName, deviceID, paramName, address string,
 ) (*Result, error) {
 	if r.opts.HostKeyCallback == nil {
 		return nil, errors.New("ssh: host key callback is required (fail-closed)")
@@ -113,12 +120,27 @@ func (r *SSHRunner) ExecuteSSH(
 
 	// 2. Request signed certificate from guardd.
 	ttl := uint32(300) // 5 minutes; guardd caps this internally too.
-	cred, err := requester.IssueCredential(ctx, actionName, deviceID, pubKeyBytes.Marshal(), ttl)
+	cred, err := requester.IssueCredential(ctx, actionName, deviceID, paramName, pubKeyBytes.Marshal(), ttl)
 	if err != nil {
 		return nil, fmt.Errorf("ssh: issue credential: %w", err)
 	}
 	if cred == nil || len(cred.SignedCert) == 0 {
 		return nil, errors.New("ssh: guardd returned no signed certificate")
+	}
+
+	var (
+		execOK      bool
+		execSummary = "execution aborted"
+	)
+	if cred.CredentialID != "" {
+		if err := requester.ReportExecution(ctx, cred.CredentialID, "start", true, "starting execution"); err != nil {
+			return nil, fmt.Errorf("ssh: report start: %w", err)
+		}
+		defer func() {
+			reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer reportCancel()
+			_ = requester.ReportExecution(reportCtx, cred.CredentialID, "finish", execOK, truncate(execSummary, 200))
+		}()
 	}
 
 	// 3. Build the SSH client config. The user certificate is presented as
@@ -195,13 +217,14 @@ func (r *SSHRunner) ExecuteSSH(
 		// A non-zero exit from the wrapper script is a normal execution
 		// result (e.g. "service not found"), not a transport error.
 		if errors.Is(err, io.EOF) {
+			execSummary = "session closed unexpectedly"
 			return nil, fmt.Errorf("ssh: session closed unexpectedly")
 		}
 		// ssh.ExitError carries the remote exit status; we surface it as
 		// a non-OK result rather than a hard error.
 		var exitErr *ssh.ExitError
 		if errors.As(err, &exitErr) {
-			return &Result{
+			res := &Result{
 				Action:  actionName,
 				OK:      false,
 				Summary: fmt.Sprintf("remote command exited with status %d", exitErr.ExitStatus()),
@@ -210,12 +233,16 @@ func (r *SSHRunner) ExecuteSSH(
 					"mode":   "ssh",
 				},
 				DryRun: false,
-			}, nil
+			}
+			execOK = false
+			execSummary = res.Summary
+			return res, nil
 		}
+		execSummary = fmt.Sprintf("run force-command error: %v", err)
 		return nil, fmt.Errorf("ssh: run force-command: %w", err)
 	}
 
-	return &Result{
+	res := &Result{
 		Action:  actionName,
 		OK:      true,
 		Summary: truncate(output.String(), 200),
@@ -224,7 +251,10 @@ func (r *SSHRunner) ExecuteSSH(
 			"mode":   "ssh",
 		},
 		DryRun: false,
-	}, nil
+	}
+	execOK = true
+	execSummary = res.Summary
+	return res, nil
 }
 
 // cappedWriter drains both streams while retaining at most limit bytes.
