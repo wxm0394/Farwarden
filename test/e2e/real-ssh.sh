@@ -36,7 +36,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$w/ca"
 # Use the production installer to set up the host: it creates the whitelist
 # files (root-owned, 0644), installs fw-wrapper, and creates the fw-readonly
 # user. The test uses its own sshd config and principals files.
-install_output=$(scripts/install-farwarden-ssh.sh test-device "$w/ca.pub" /var nginx,sshd /var/log/nginx/access.log 2>&1) || {
+install_output=$(bash scripts/install-farwarden-ssh.sh test-device "$w/ca.pub" /var nginx,sshd /var/log/nginx/access.log 2>&1) || {
     echo "$install_output" >&2
     exit 1
 }
