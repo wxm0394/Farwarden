@@ -130,7 +130,7 @@ func (r *SSHRunner) ExecuteSSH(
 
 	var (
 		execOK      bool
-		execSummary = "execution aborted"
+		outputBytes int
 	)
 	if cred.CredentialID != "" {
 		if err := requester.ReportExecution(ctx, cred.CredentialID, "start", true, "starting execution"); err != nil {
@@ -139,7 +139,9 @@ func (r *SSHRunner) ExecuteSSH(
 		defer func() {
 			reportCtx, reportCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer reportCancel()
-			_ = requester.ReportExecution(reportCtx, cred.CredentialID, "finish", execOK, truncate(execSummary, 200))
+			// Audit summary contains only exit status and byte count, never raw output.
+			auditSummary := fmt.Sprintf("exit=%t bytes=%d", execOK, outputBytes)
+			_ = requester.ReportExecution(reportCtx, cred.CredentialID, "finish", execOK, auditSummary)
 		}()
 	}
 
@@ -206,7 +208,7 @@ func (r *SSHRunner) ExecuteSSH(
 
 	// Capture stdout and stderr into a capped buffer.
 	var output strings.Builder
-	capped := &cappedWriter{w: &output, limit: r.opts.MaxOutputBytes}
+	capped := &cappedWriter{w: &output, limit: r.opts.MaxOutputBytes, byteCounter: &outputBytes}
 	session.Stdout = capped
 	session.Stderr = capped
 
@@ -217,7 +219,6 @@ func (r *SSHRunner) ExecuteSSH(
 		// A non-zero exit from the wrapper script is a normal execution
 		// result (e.g. "service not found"), not a transport error.
 		if errors.Is(err, io.EOF) {
-			execSummary = "session closed unexpectedly"
 			return nil, fmt.Errorf("ssh: session closed unexpectedly")
 		}
 		// ssh.ExitError carries the remote exit status; we surface it as
@@ -235,10 +236,8 @@ func (r *SSHRunner) ExecuteSSH(
 				DryRun: false,
 			}
 			execOK = false
-			execSummary = res.Summary
 			return res, nil
 		}
-		execSummary = fmt.Sprintf("run force-command error: %v", err)
 		return nil, fmt.Errorf("ssh: run force-command: %w", err)
 	}
 
@@ -253,21 +252,24 @@ func (r *SSHRunner) ExecuteSSH(
 		DryRun: false,
 	}
 	execOK = true
-	execSummary = res.Summary
 	return res, nil
 }
 
 // cappedWriter drains both streams while retaining at most limit bytes.
 type cappedWriter struct {
-	mu    sync.Mutex
-	w     io.Writer
-	limit int
-	n     int
+	mu         sync.Mutex
+	w          io.Writer
+	limit      int
+	n          int
+	byteCounter *int
 }
 
 func (c *cappedWriter) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.byteCounter != nil {
+		*c.byteCounter += len(p)
+	}
 	if keep := min(len(p), c.limit-c.n); keep > 0 {
 		n, err := c.w.Write(p[:keep])
 		c.n += n

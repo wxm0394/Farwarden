@@ -7,7 +7,7 @@
 # that guardd already validated against the device inventory. As a SECOND line
 # of defense, this wrapper re-validates <param> against a root-owned whitelist
 # file on the target host before running anything. The whitelist files live in
-# ${FW_WHITELIST_DIR:-/etc/farwarden/whitelist} and must be owned by root.
+# /etc/farwarden/whitelist and must be owned by root.
 set -eu
 [ "$#" -eq 2 ] && [ "$1" = -c ] || exit 126
 export LC_ALL=C
@@ -39,7 +39,7 @@ case "$op" in
 esac
 
 # Root-owned whitelist file for this operation.
-whitelist_dir="${FW_WHITELIST_DIR:-/etc/farwarden/whitelist}"
+whitelist_dir="/etc/farwarden/whitelist"
 whitelist_file="$whitelist_dir/$op"
 
 if [ ! -f "$whitelist_file" ]; then
@@ -47,14 +47,11 @@ if [ ! -f "$whitelist_file" ]; then
     exit 126
 fi
 
-# The whitelist file must be owned by root (uid 0). FW_SKIP_OWNER_CHECK=1 is
-# only for tests that run the wrapper as a non-root user.
-if [ "${FW_SKIP_OWNER_CHECK:-0}" != "1" ]; then
-    file_uid=$(stat -c %u "$whitelist_file" 2>/dev/null || stat -f %u "$whitelist_file" 2>/dev/null || echo -1)
-    if [ "$file_uid" -ne 0 ]; then
-        printf 'Farwarden: whitelist file not owned by root: %s\n' "$whitelist_file" >&2
-        exit 126
-    fi
+# The whitelist file must be owned by root (uid 0).
+file_uid=$(stat -c %u "$whitelist_file" 2>/dev/null || stat -f %u "$whitelist_file" 2>/dev/null || echo -1)
+if [ "$file_uid" -ne 0 ]; then
+    printf 'Farwarden: whitelist file not owned by root: %s\n' "$whitelist_file" >&2
+    exit 126
 fi
 
 # The parameter must match an exact line in the whitelist file.
