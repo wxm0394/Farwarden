@@ -22,6 +22,9 @@ func (f *fakeGuard) Decide(_ context.Context, _ *guardv2.DecideRequest) (*guardv
 func (f *fakeGuard) IssueCredential(context.Context, *guardv2.IssueCredentialRequest) (*guardv2.IssueCredentialResponse, error) {
 	return nil, errors.New("unexpected SSH credential request")
 }
+func (f *fakeGuard) ReportExecution(context.Context, *guardv2.ReportExecutionRequest) (*guardv2.ReportExecutionResponse, error) {
+	return &guardv2.ReportExecutionResponse{}, nil
+}
 func (f *fakeGuard) Close() error { return nil }
 
 // setupExitCodeTest wires a temp inventory + runbooks dir and injects the fake

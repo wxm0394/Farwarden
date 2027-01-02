@@ -587,16 +587,84 @@ impl guard::guard_service_server::GuardService for GuardService {
             ));
         }
 
-        // Only fixed read-only operations can become SSH commands. No caller input
-        // is interpolated into the command. Rejected SSH requests cannot consume approvals.
+        let details = self
+            .inventory
+            .device_details(&req.device_id)
+            .map_err(|e| match e {
+                InventoryError::UnknownDevice(d) => {
+                    Status::permission_denied(format!("unknown device '{d}'"))
+                }
+                other => Status::invalid_argument(other.to_string()),
+            })?;
+
+        // Read-only operations become SSH commands scoped to per-device whitelisted parameters.
+        // guardd validates param_name against the device inventory whitelist and constructs the force-command.
         let (force_command, signed_ssh_cert) = if req.ssh_public_key.is_empty() {
             (String::new(), Vec::new())
         } else {
             let command = match req.action_name.as_str() {
-                "runbook:disk_usage" => "/usr/local/bin/fw-wrapper disk_usage /var",
-                "runbook:service_status" => "/usr/local/bin/fw-wrapper service_status nginx",
+                "runbook:disk_usage" => {
+                    let param = if !req.param_name.is_empty() {
+                        req.param_name.as_str()
+                    } else if details.allowed_mounts.contains(&"/var".to_string()) {
+                        "/var"
+                    } else if let Some(first) = details.allowed_mounts.first() {
+                        first.as_str()
+                    } else {
+                        return Err(Status::permission_denied(
+                            "device has no allowed mounts for disk_usage",
+                        ));
+                    };
+                    if !details.allowed_mounts.contains(&param.to_string()) {
+                        return Err(Status::permission_denied(format!(
+                            "mount point '{param}' is not in allowed_mounts whitelist for device '{}'",
+                            req.device_id
+                        )));
+                    }
+                    format!("/usr/local/bin/fw-wrapper disk_usage {param}")
+                }
+                "runbook:service_status" => {
+                    let param = if !req.param_name.is_empty() {
+                        req.param_name.as_str()
+                    } else if details.allowed_services.contains(&"nginx".to_string()) {
+                        "nginx"
+                    } else if let Some(first) = details.allowed_services.first() {
+                        first.as_str()
+                    } else {
+                        return Err(Status::permission_denied(
+                            "device has no allowed services for service_status",
+                        ));
+                    };
+                    if !details.allowed_services.contains(&param.to_string()) {
+                        return Err(Status::permission_denied(format!(
+                            "service '{param}' is not in allowed_services whitelist for device '{}'",
+                            req.device_id
+                        )));
+                    }
+                    format!("/usr/local/bin/fw-wrapper service_status {param}")
+                }
                 "runbook:tail_logs" => {
-                    "/usr/local/bin/fw-wrapper tail_logs /var/log/nginx/access.log 50"
+                    let param = if !req.param_name.is_empty() {
+                        req.param_name.as_str()
+                    } else if details
+                        .allowed_log_paths
+                        .contains(&"/var/log/nginx/access.log".to_string())
+                    {
+                        "/var/log/nginx/access.log"
+                    } else if let Some(first) = details.allowed_log_paths.first() {
+                        first.as_str()
+                    } else {
+                        return Err(Status::permission_denied(
+                            "device has no allowed log paths for tail_logs",
+                        ));
+                    };
+                    if !details.allowed_log_paths.contains(&param.to_string()) {
+                        return Err(Status::permission_denied(format!(
+                            "log path '{param}' is not in allowed_log_paths whitelist for device '{}'",
+                            req.device_id
+                        )));
+                    }
+                    format!("/usr/local/bin/fw-wrapper tail_logs {param} 50")
                 }
                 _ => {
                     return Err(Status::permission_denied(
@@ -612,11 +680,11 @@ impl guard::guard_service_server::GuardService for GuardService {
                 .issue_certificate(
                     &req.ssh_public_key,
                     &req.device_id,
-                    command,
+                    &command,
                     req.ttl_seconds,
                 )
                 .map_err(|e| Status::invalid_argument(e.to_string()))?;
-            (command.to_string(), cert)
+            (command, cert)
         };
 
         let mut consumed_approval_id = None;
@@ -804,7 +872,7 @@ pub fn verify_peer(
 #[cfg(test)]
 fn test_inventory() -> Inventory {
     Inventory::parse(
-        b"devices:\n  - id: prod-01\n    tier: 0\n  - id: dev-01\n    tier: 1\n  - id: ephem-01\n    tier: 2\n",
+        b"devices:\n  - id: prod-01\n    tier: 0\n    allowed_mounts:\n      - /var\n    allowed_services:\n      - nginx\n    allowed_log_paths:\n      - /var/log/nginx/access.log\n  - id: dev-01\n    tier: 1\n    allowed_mounts:\n      - /var\n    allowed_services:\n      - nginx\n    allowed_log_paths:\n      - /var/log/nginx/access.log\n  - id: ephem-01\n    tier: 2\n    allowed_mounts:\n      - /var\n    allowed_services:\n      - nginx\n    allowed_log_paths:\n      - /var/log/nginx/access.log\n",
     )
     .unwrap()
 }
@@ -985,6 +1053,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1028,6 +1097,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:rollback".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1041,6 +1111,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1055,6 +1126,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1151,6 +1223,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1241,6 +1314,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-02".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1293,6 +1367,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1430,6 +1505,7 @@ mod tests {
                     .issue_credential(Request::new(guard::IssueCredentialRequest {
                         action_name: "runbook:deploy_release".into(),
                         device_id: "prod-01".into(),
+                        param_name: "".into(),
                         ttl_seconds: 60,
                         approval_id: app_id,
                         ssh_public_key: vec![],
@@ -1499,6 +1575,7 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 0,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
@@ -1512,12 +1589,139 @@ mod tests {
             .issue_credential(Request::new(guard::IssueCredentialRequest {
                 action_name: "runbook:deploy_release".into(),
                 device_id: "prod-01".into(),
+                param_name: "".into(),
                 ttl_seconds: 60,
                 approval_id: req_app.approval_id.clone(),
                 ssh_public_key: vec![],
             }))
             .await;
         assert!(ok_res.is_ok(), "issuance after rollback must succeed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn issue_credential_validates_device_whitelists_and_rejects_injections() {
+        let key = vec![0x77u8; 32];
+        let (dir, svc) = test_service("issue-whitelist", Some(key.clone()));
+
+        let ca = SshCa::from_openssh(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACALAdE/8auR9xpiVI3/5Vzw3DYVKEW11qbtPd7KXfazqAAAAJDDzpvYw86b\n2AAAAAtzc2gtZWQyNTUxOQAAACALAdE/8auR9xpiVI3/5Vzw3DYVKEW11qbtPd7KXfazqA\nAAAECXvHxME+Qiadsrw+Vy0V6JXB/OHlI0RH3kF4gpABl8PQsB0T/xq5H3GmJUjf/lXPDc\nNhUoRbXWpu093spd9rOoAAAAB3Rlc3QtY2EBAgMEBQY=\n-----END OPENSSH PRIVATE KEY-----",
+        )
+        .unwrap();
+        let svc = svc.with_ssh_ca(ca);
+
+        // Helper to issue a credential for a given action/param and return the force-command.
+        async fn issue(
+            svc: &GuardService,
+            key: &[u8],
+            action: &str,
+            param: &str,
+        ) -> Result<String, tonic::Status> {
+            let req_app = svc
+                .request_approval(Request::new(guard::RequestApprovalRequest {
+                    actor: Some(guard::Actor {
+                        id: "admin".into(),
+                        name: "Admin".into(),
+                    }),
+                    action: Some(guard::Action {
+                        name: action.into(),
+                        declared_risk: 0,
+                        param_summary: "".into(),
+                    }),
+                    device_id: "prod-01".into(),
+                    context: "whitelist".into(),
+                }))
+                .await
+                .unwrap()
+                .into_inner()
+                .decision
+                .unwrap();
+
+            let mac = compute_approval_mac(key, &req_app.approval_id, &req_app.request_hash, &[]);
+            svc.approve(Request::new(guard::ApproveRequest {
+                approval_id: req_app.approval_id.clone(),
+                credential: Some(guard::ApprovalCredential {
+                    token: mac.to_vec(),
+                    nonce: vec![],
+                }),
+            }))
+            .await
+            .unwrap();
+
+            let resp = svc
+                .issue_credential(Request::new(guard::IssueCredentialRequest {
+                    action_name: action.into(),
+                    device_id: "prod-01".into(),
+                    param_name: param.into(),
+                    ttl_seconds: 60,
+                    approval_id: req_app.approval_id.clone(),
+                    ssh_public_key: b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILg71Y/LzGnOjs1N0VWL9zl9O0DTE+R1uqfoYAwwqExl test-ca".to_vec(),
+                }))
+                .await?;
+            Ok(resp.into_inner().force_command)
+        }
+
+        // Whitelisted disk_usage mount point.
+        let cmd = issue(&svc, &key, "runbook:disk_usage", "/var")
+            .await
+            .unwrap();
+        assert_eq!(cmd, "/usr/local/bin/fw-wrapper disk_usage /var");
+
+        // Non-whitelisted mount point is rejected.
+        let err = issue(&svc, &key, "runbook:disk_usage", "/etc")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+        // Injection attempts are all rejected.
+        for bad in [
+            "/var; rm -rf /",
+            "/var | cat /etc/passwd",
+            "$(id)",
+            "/var && touch /tmp/pwned",
+            "/var\n/etc/passwd",
+        ] {
+            let err = issue(&svc, &key, "runbook:disk_usage", bad)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.code(),
+                tonic::Code::PermissionDenied,
+                "injection {bad:?} must be rejected"
+            );
+        }
+
+        // Whitelisted service name.
+        let cmd = issue(&svc, &key, "runbook:service_status", "nginx")
+            .await
+            .unwrap();
+        assert_eq!(cmd, "/usr/local/bin/fw-wrapper service_status nginx");
+
+        // Non-whitelisted service name is rejected.
+        let err = issue(&svc, &key, "runbook:service_status", "sshd")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+        // Whitelisted log path.
+        let cmd = issue(&svc, &key, "runbook:tail_logs", "/var/log/nginx/access.log")
+            .await
+            .unwrap();
+        assert_eq!(
+            cmd,
+            "/usr/local/bin/fw-wrapper tail_logs /var/log/nginx/access.log 50"
+        );
+
+        // Non-whitelisted log path is rejected.
+        let err = issue(&svc, &key, "runbook:tail_logs", "/etc/passwd")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), tonic::Code::PermissionDenied);
+
+        // Empty param_name defaults to the first whitelisted mount point.
+        let cmd = issue(&svc, &key, "runbook:disk_usage", "").await.unwrap();
+        assert_eq!(cmd, "/usr/local/bin/fw-wrapper disk_usage /var");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

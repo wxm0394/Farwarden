@@ -185,6 +185,11 @@ message IssueCredentialRequest {
   // The gateway's ephemeral SSH public key (ed25519) to be signed into a
   // short-lived user certificate. Only present for SSH-based execution.
   bytes ssh_public_key = 5;
+  // The whitelisted operation parameter (mount point, service name, or log
+  // path) the credential is scoped to. guardd validates it against the
+  // device's per-device whitelist and never trusts a raw command from the
+  // gateway. Empty means the device's default for the operation.
+  string param_name = 6;
 }
 
 message IssueCredentialResponse {

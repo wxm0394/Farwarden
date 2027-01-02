@@ -1,14 +1,70 @@
 #!/bin/sh
 # Restricted login shell for fw-readonly. Never evaluate the command string.
+#
+# guardd issues a force-command of the form:
+#   /usr/local/bin/fw-wrapper <operation> <param> [lines]
+# where <param> is a whitelisted name (mount point, service name, or log path)
+# that guardd already validated against the device inventory. As a SECOND line
+# of defense, this wrapper re-validates <param> against a root-owned whitelist
+# file on the target host before running anything. The whitelist files live in
+# /etc/farwarden/whitelist and must be owned by root.
 set -eu
 [ "$#" -eq 2 ] && [ "$1" = -c ] || exit 126
 export LC_ALL=C
-case "$2" in
-    '/usr/local/bin/fw-wrapper disk_usage /var')
-        exec /usr/bin/df -h -- /var ;;
-    '/usr/local/bin/fw-wrapper service_status nginx')
-        exec /usr/bin/systemctl show --no-pager --property=Id,LoadState,ActiveState,SubState -- nginx.service ;;
-    '/usr/local/bin/fw-wrapper tail_logs /var/log/nginx/access.log 50')
-        exec /usr/bin/tail -n 50 -- /var/log/nginx/access.log ;;
+cmd="$2"
+
+# Parse the force-command into operation and parameter. Only the exact
+# /usr/local/bin/fw-wrapper prefix is accepted; nothing else is ever run.
+case "$cmd" in
+    '/usr/local/bin/fw-wrapper disk_usage '*) op=disk_usage ;;
+    '/usr/local/bin/fw-wrapper service_status '*) op=service_status ;;
+    '/usr/local/bin/fw-wrapper tail_logs '*) op=tail_logs ;;
     *) printf '%s\n' 'Farwarden: command or parameters not allowed' >&2; exit 126 ;;
+esac
+
+# Extract the parameter (and optional line count for tail_logs).
+param=${cmd#"/usr/local/bin/fw-wrapper $op "}
+lines=50
+case "$op" in
+    tail_logs)
+        # tail_logs <path> <lines>; split off the trailing line count.
+        case "$param" in
+            *' '*) lines=${param##* }; param=${param% *} ;;
+        esac
+        # The line count must be a plain positive integer.
+        case "$lines" in
+            ''|*[!0-9]*) printf '%s\n' 'Farwarden: command or parameters not allowed' >&2; exit 126 ;;
+        esac
+        ;;
+esac
+
+# Root-owned whitelist file for this operation.
+whitelist_dir="/etc/farwarden/whitelist"
+whitelist_file="$whitelist_dir/$op"
+
+if [ ! -f "$whitelist_file" ]; then
+    printf 'Farwarden: whitelist file missing: %s\n' "$whitelist_file" >&2
+    exit 126
+fi
+
+# The whitelist file must be owned by root (uid 0).
+file_uid=$(stat -c %u "$whitelist_file" 2>/dev/null || stat -f %u "$whitelist_file" 2>/dev/null || echo -1)
+if [ "$file_uid" -ne 0 ]; then
+    printf 'Farwarden: whitelist file not owned by root: %s\n' "$whitelist_file" >&2
+    exit 126
+fi
+
+# The parameter must match an exact line in the whitelist file.
+if ! grep -F -x -q -- "$param" "$whitelist_file"; then
+    printf 'Farwarden: command or parameters not allowed\n' >&2
+    exit 126
+fi
+
+case "$op" in
+    disk_usage)
+        exec /usr/bin/df -h -- "$param" ;;
+    service_status)
+        exec /usr/bin/systemctl show --no-pager --property=Id,LoadState,ActiveState,SubState -- "$param" ;;
+    tail_logs)
+        exec /usr/bin/tail -n "$lines" -- "$param" ;;
 esac

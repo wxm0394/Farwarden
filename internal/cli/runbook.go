@@ -49,6 +49,19 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 		Use:   "runbook",
 		Short: "Inspect and run runbooks",
 	}
+
+	// runCmd is the "run" subcommand with optional --target flag.
+	var targetFlag string
+	runCmd := &cobra.Command{
+		Use:   "run DEVICE_ID RUNBOOK",
+		Short: "Run a runbook against a device (fail-closed)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			return runRunbook(cfg, args[0], args[1], targetFlag)
+		},
+	}
+	runCmd.Flags().StringVarP(&targetFlag, "target", "t", "", "Optional target parameter (mount point, service name, or log path) to override runbook default")
+
 	cmd.AddCommand(
 		&cobra.Command{
 			Use:   "list",
@@ -82,14 +95,7 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 				return nil
 			},
 		},
-		&cobra.Command{
-			Use:   "run DEVICE_ID RUNBOOK",
-			Short: "Run a runbook against a device (fail-closed)",
-			Args:  cobra.ExactArgs(2),
-			RunE: func(_ *cobra.Command, args []string) error {
-				return runRunbook(cfg, args[0], args[1])
-			},
-		},
+		runCmd,
 	)
 	return cmd
 }
@@ -104,7 +110,7 @@ func newRunbookCmd(cfg *Config) *cobra.Command {
 //	0 = ALLOW (runbook executed)
 //	3 = NEEDS_APPROVAL (runbook requires approval, not executed)
 //	4 = DENY (runbook denied)
-func runRunbook(cfg *Config, deviceID, rbName string) error {
+func runRunbook(cfg *Config, deviceID, rbName string, target ...string) error {
 	ctx := context.Background()
 
 	inv, err := loadInventory(cfg.InventoryPath)
@@ -163,7 +169,7 @@ func runRunbook(cfg *Config, deviceID, rbName string) error {
 	fmt.Printf("runbook %q on %s (tier=%s): ALLOWED\n", rb.Name, device.ID, device.Tier)
 	if device.SSHPublicKey != "" && executors.SSHRunbook(rb.Name) {
 		runner := executors.NewSSHRunner(executors.SSHOptions{})
-		res, err := runner.ExecuteSSHRunbook(ctx, guard, rb, device)
+		res, err := runner.ExecuteSSHRunbook(ctx, guard, rb, device, target...)
 		if err != nil {
 			return err
 		}

@@ -131,13 +131,14 @@ func (g *Gateway) handleRunbookGet(_ context.Context, req *mcp.CallToolRequest) 
 func runbookRunTool() *mcp.Tool {
 	return &mcp.Tool{
 		Name:        "runbook_run",
-		Description: "Run a runbook against a device. The runbook is authorized as a whole by guardd, then executed over SSH for supported runbooks on keyed devices, or in dry-run mode.",
+		Description: "Run a runbook against a device. The runbook is authorized as a whole by guardd, then executed over SSH for supported runbooks on keyed devices, or in dry-run mode. Optional 'target' parameter overrides the runbook's default parameter (e.g., service name for service_status, path for disk_usage/tail_logs) and is validated against the device's whitelist.",
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"device_id", "runbook"},
 			"properties": map[string]any{
 				"device_id": map[string]any{"type": "string", "description": "Device ID"},
 				"runbook":   map[string]any{"type": "string", "description": "Runbook name"},
+				"target":    map[string]any{"type": "string", "description": "Optional target parameter (service name, mount point, or log path) to override the runbook's default. Validated against the device's whitelist."},
 			},
 		},
 	}
@@ -161,6 +162,8 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 	if err != nil {
 		return toolError(err.Error()), nil
 	}
+	// Optional target parameter (service name, mount point, or log path)
+	target, _ := argString(args, "target")
 
 	device := g.inv.ByID(deviceID)
 	if device == nil {
@@ -198,7 +201,7 @@ func (g *Gateway) handleRunbookRun(ctx context.Context, req *mcp.CallToolRequest
 		if g.sshRunner == nil {
 			return toolError("SSH runner is not configured"), nil
 		}
-		res, err := g.sshRunner.ExecuteSSHRunbook(ctx, g.guard, rb, device)
+		res, err := g.sshRunner.ExecuteSSHRunbook(ctx, g.guard, rb, device, target)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
