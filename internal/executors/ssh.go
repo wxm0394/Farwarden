@@ -257,10 +257,10 @@ func (r *SSHRunner) ExecuteSSH(
 
 // cappedWriter drains both streams while retaining at most limit bytes.
 type cappedWriter struct {
-	mu         sync.Mutex
-	w          io.Writer
-	limit      int
-	n          int
+	mu          sync.Mutex
+	w           io.Writer
+	limit       int
+	n           int
 	byteCounter *int
 }
 

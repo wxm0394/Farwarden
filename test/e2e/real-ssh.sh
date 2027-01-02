@@ -22,7 +22,7 @@ cleanup() {
     userdel fw-readonly 2>/dev/null || true
     rm -f /usr/local/bin/fw-wrapper
     rm -rf /etc/farwarden/whitelist /etc/ssh/farwarden
-    if [[ -n $sshd_backup && -f $sshd_backup ]]; then
+    if [[ -n ${sshd_backup:-} && -f ${sshd_backup:-} ]]; then
         cp -p -- "$sshd_backup" /etc/ssh/sshd_config
         rm -f "$sshd_backup"
     fi
@@ -30,6 +30,9 @@ cleanup() {
 }
 trap cleanup EXIT
 chmod 0711 "$w"
+install -d -m 0755 /run/sshd
+mkdir "$w/data"
+ssh-keygen -q -t ed25519 -N '' -f "$w/ca"
 # Use the production installer to set up the host: it creates the whitelist
 # files (root-owned, 0644), installs fw-wrapper, and creates the fw-readonly
 # user. The test uses its own sshd config and principals files.
@@ -38,9 +41,6 @@ install_output=$(scripts/install-farwarden-ssh.sh test-device "$w/ca.pub" /var n
     exit 1
 }
 sshd_backup=$(echo "$install_output" | sed -n 's/.*Backup: //p')
-install -d -m 0755 /run/sshd
-mkdir "$w/data"
-ssh-keygen -q -t ed25519 -N '' -f "$w/ca"
 ssh-keygen -q -t ed25519 -N '' -f "$w/probe"
 chmod 0600 "$w/ca"
 for site in a b; do
