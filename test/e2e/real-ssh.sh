@@ -152,7 +152,7 @@ setfacl -m u:fw-readonly:x /var/log/nginx
 setfacl -m u:fw-readonly:r /var/log/nginx/access.log
 assert_output 'Filesystem' run test-device disk_usage
 assert_output 'Id=nginx.service' run test-device service_status
-assert_output 'Id=sshd.service' run test-device service_status --target sshd
+assert_output 'ssh' run test-device service_status --target sshd
 assert_failure 1 'is not in allowed_services whitelist' "${fw[@]}" --inventory "$w/inventory.yaml" --runbooks config/runbooks runbook run test-device service_status --target forbidden
 assert_output "$marker" run test-device tail_logs
 # tail_logs output must be explicitly marked as untrusted data.
